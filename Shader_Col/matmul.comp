@@ -1,0 +1,30 @@
+#version 450
+
+layout (local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+
+layout(binding = 0) readonly buffer MatrixA { float A[]; };
+layout(binding = 1) readonly buffer MatrixB { float B[]; };
+layout(binding = 2) writeonly buffer MatrixC { float C[]; };
+
+layout(push_constant) uniform Dimensions {
+    int M;
+    int N;
+    int K;
+} dims;
+
+void main() {
+    // x -> column, y -> row
+    uint col = gl_GlobalInvocationID.x;
+    uint row = gl_GlobalInvocationID.y;
+
+    if (row >= uint(dims.M) || col >= uint(dims.N)) {
+        return;
+    }
+
+    float sum = 0.0;
+    for (int k = 0; k < dims.K; ++k) {
+        sum += A[row * dims.K + k] * B[k * dims.N + col];
+    }
+
+    C[row * dims.N + col] = sum; // 写入固定值，检查是否正确写入
+}
