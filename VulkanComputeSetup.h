@@ -3,7 +3,7 @@
 #include <optional>
 #include <vector>
 
-#define NDEBUG
+// #define NDEBUG
 
 // 在 macOS 上需要包含此头文件以使用 MoltenVK
 #define VK_USE_PLATFORM_MACOS_MVK
@@ -17,6 +17,10 @@ public:
     void run();
     bool verifyResults(const std::vector<float>& expectedC);
     void cleanup();
+
+    void demoNoBarrier(const std::vector<float>& expectedC);
+    void demoWithBarrier(const std::vector<float>& expectedC);
+    void demoTransferNoBarrier();
 
 private:
     int M, N, K;

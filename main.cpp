@@ -41,8 +41,13 @@ int main() {
     try {
         app.init();
         app.prepareForCompute(matrixA, matrixB);
-        app.run();
-        app.verifyResults(expectedC); // 验证结果
+        // app.run();
+        // app.verifyResults(expectedC);
+        // app.demoNoBarrier(expectedC);
+        // app.demoWithBarrier(expectedC); 
+        // 对照：加上 barrier 后正确
+        // app.demoWithBarrier(expectedC);
+        app.demoTransferNoBarrier(); 
     } catch (const std::exception& e) {
         std::cerr << "Error: " << e.what() << std::endl;
         app.cleanup();

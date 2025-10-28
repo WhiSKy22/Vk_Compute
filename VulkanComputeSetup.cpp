@@ -213,44 +213,80 @@ void VulkanComputeSetup::createInstance() {
     if (enableValidationLayers && !checkValidationLayerSupport()) {
         throw std::runtime_error("Validation layers requested, but not available!");
     }
-    
-    VkApplicationInfo appInfo{};
-    {
-        appInfo.sType = VK_STRUCTURE_TYPE_APPLICATION_INFO;
-        appInfo.pApplicationName = "Vulkan Matrix Multiplication";
-        appInfo.applicationVersion = VK_MAKE_VERSION(1, 0, 0);
-        appInfo.pEngineName = "No Engine";
-        appInfo.engineVersion = VK_MAKE_VERSION(1, 0, 0);
-        appInfo.apiVersion = VK_API_VERSION_1_2;
-    }
 
-    std::vector<const char*> requiredExtensions = {
-        VK_KHR_PORTABILITY_ENUMERATION_EXTENSION_NAME,
-        VK_KHR_GET_PHYSICAL_DEVICE_PROPERTIES_2_EXTENSION_NAME
+    VkApplicationInfo appInfo{ };
+    appInfo.sType = VK_STRUCTURE_TYPE_APPLICATION_INFO;
+    appInfo.pApplicationName = "VK_Demo Compute";
+    appInfo.applicationVersion = VK_MAKE_VERSION(1, 0, 0);
+    appInfo.pEngineName = "No Engine";
+    appInfo.engineVersion = VK_MAKE_VERSION(1, 0, 0);
+    appInfo.apiVersion = VK_API_VERSION_1_2;
+
+    // 查询全局实例扩展
+    uint32_t globalExtCount = 0;
+    vkEnumerateInstanceExtensionProperties(nullptr, &globalExtCount, nullptr);
+    std::vector<VkExtensionProperties> globalExts(globalExtCount);
+    vkEnumerateInstanceExtensionProperties(nullptr, &globalExtCount, globalExts.data());
+    auto hasGlobal = [&](const char* name) {
+        return std::any_of(globalExts.begin(), globalExts.end(),
+                           [&](const VkExtensionProperties& e){ return strcmp(e.extensionName, name) == 0; });
     };
 
-    // 添加调试扩展
+    // 若启用验证层，查询“层提供的实例扩展”（这里就是验证层自己的扩展）
+    bool validationFeaturesAvail = false;
     if (enableValidationLayers) {
-        requiredExtensions.push_back(VK_EXT_DEBUG_UTILS_EXTENSION_NAME);
+        uint32_t layerExtCount = 0;
+        vkEnumerateInstanceExtensionProperties("VK_LAYER_KHRONOS_validation", &layerExtCount, nullptr);
+        std::vector<VkExtensionProperties> layerExts(layerExtCount);
+        vkEnumerateInstanceExtensionProperties("VK_LAYER_KHRONOS_validation", &layerExtCount, layerExts.data());
+        validationFeaturesAvail = std::any_of(layerExts.begin(), layerExts.end(),
+                                              [](const VkExtensionProperties& e){
+                                                  return strcmp(e.extensionName, VK_EXT_VALIDATION_FEATURES_EXTENSION_NAME) == 0;
+                                              });
     }
 
-    VkInstanceCreateInfo createInfo{};
+    std::vector<const char*> extensions;
+    extensions.push_back(VK_KHR_PORTABILITY_ENUMERATION_EXTENSION_NAME); // MoltenVK 必需
+    if (hasGlobal(VK_EXT_DEBUG_UTILS_EXTENSION_NAME)) {
+        extensions.push_back(VK_EXT_DEBUG_UTILS_EXTENSION_NAME);
+    }
+    if (enableValidationLayers && validationFeaturesAvail) {
+        extensions.push_back(VK_EXT_VALIDATION_FEATURES_EXTENSION_NAME);
+    }
+
+    VkInstanceCreateInfo createInfo{ };
     createInfo.sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO;
     createInfo.pApplicationInfo = &appInfo;
     createInfo.flags |= VK_INSTANCE_CREATE_ENUMERATE_PORTABILITY_BIT_KHR;
-    createInfo.enabledExtensionCount = static_cast<uint32_t>(requiredExtensions.size());
-    createInfo.ppEnabledExtensionNames = requiredExtensions.data();
+    createInfo.enabledExtensionCount = static_cast<uint32_t>(extensions.size());
+    createInfo.ppEnabledExtensionNames = extensions.data();
 
-    // 启用验证层
-    VkDebugUtilsMessengerCreateInfoEXT debugCreateInfo{};
     if (enableValidationLayers) {
         createInfo.enabledLayerCount = static_cast<uint32_t>(validationLayers.size());
         createInfo.ppEnabledLayerNames = validationLayers.data();
-        populateDebugMessengerCreateInfo(debugCreateInfo);
-        createInfo.pNext = (VkDebugUtilsMessengerCreateInfoEXT*)&debugCreateInfo;
     } else {
         createInfo.enabledLayerCount = 0;
-        createInfo.pNext = nullptr;
+        createInfo.ppEnabledLayerNames = nullptr;
+    }
+
+    // debug messenger create info
+    VkDebugUtilsMessengerCreateInfoEXT debugCreateInfo{};
+    populateDebugMessengerCreateInfo(debugCreateInfo);
+
+    // pNext 链：优先挂 VkValidationFeaturesEXT，再把 debugCreateInfo 挂到其 pNext
+    VkValidationFeaturesEXT validationFeatures{ };
+    VkValidationFeatureEnableEXT enabledVal[] = {
+        VK_VALIDATION_FEATURE_ENABLE_SYNCHRONIZATION_VALIDATION_EXT
+    };
+
+    if (enableValidationLayers && validationFeaturesAvail) {
+        validationFeatures.sType = VK_STRUCTURE_TYPE_VALIDATION_FEATURES_EXT;
+        validationFeatures.enabledValidationFeatureCount = static_cast<uint32_t>(std::size(enabledVal));
+        validationFeatures.pEnabledValidationFeatures = enabledVal;
+        validationFeatures.pNext = &debugCreateInfo;
+        createInfo.pNext = &validationFeatures;
+    } else {
+        createInfo.pNext = &debugCreateInfo;
     }
 
     VK_CHECK(vkCreateInstance(&createInfo, nullptr, &instance));
@@ -377,8 +413,12 @@ void VulkanComputeSetup::createBuffers(const std::vector<float>& matrixA, const 
     // 创建设备本地缓冲区 (GPU最高效访问)
     createBuffer(bufferSizeA, VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, bufferA, bufferMemoryA);
     createBuffer(bufferSizeB, VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, bufferB, bufferMemoryB);
-    createBuffer(bufferSizeC, VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, bufferC, bufferMemoryC);
-
+    createBuffer(sizeof(float) * M * N,
+                 VK_BUFFER_USAGE_STORAGE_BUFFER_BIT
+                 | VK_BUFFER_USAGE_TRANSFER_SRC_BIT
+                 | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+                 VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT,
+                 bufferC, bufferMemoryC);
     // 映射内存并拷贝
     void* data;
     VK_CHECK(vkMapMemory(device, stagingBufferMemoryA, 0, bufferSizeA, 0, &data));
@@ -653,4 +693,313 @@ uint32_t VulkanComputeSetup::findMemoryType(uint32_t typeFilter, VkMemoryPropert
     }
 
     throw std::runtime_error("failed to find suitable memory type!");
+}
+
+
+void VulkanComputeSetup::demoNoBarrier(const std::vector<float>& expectedC) {
+    std::cout << "[Demo] Same-queue cross-cmdBuffer without barrier" << std::endl;
+
+    // 准备一个读取结果的 staging buffer
+    VkDeviceSize sizeC = sizeof(float) * M * N;
+    VkBuffer staging; VkDeviceMemory stagingMem;
+    createBuffer(sizeC, VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+                 VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
+                 staging, stagingMem);
+
+    // 分配两个命令缓冲：cmdA 做 compute 写 C，cmdB 立刻把 C 拷到 staging（无 barrier）
+    VkCommandBufferAllocateInfo alloc{};
+    alloc.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO;
+    alloc.commandPool = commandPool;
+    alloc.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
+    alloc.commandBufferCount = 2;
+
+    VkCommandBuffer cmdbufs[2];
+    VK_CHECK(vkAllocateCommandBuffers(device, &alloc, cmdbufs));
+    VkCommandBuffer cmdA = cmdbufs[0];
+    VkCommandBuffer cmdB = cmdbufs[1];
+
+    VkCommandBufferBeginInfo begin{};
+    begin.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
+
+    // 录制 cmdA：读取 A/B，写 C（仅给 A/B 做 pre-barrier，故意不对 C 做 post-barrier）
+    VK_CHECK(vkBeginCommandBuffer(cmdA, &begin));
+
+    // A/B: TRANSFER 写 -> COMPUTE 读（需要；否则读 A/B 也不被保证可见）
+    VkBufferMemoryBarrier preAB[2]{};
+    for (int i = 0; i < 2; ++i) {
+        preAB[i].sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER;
+        preAB[i].srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+        preAB[i].dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+        preAB[i].srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        preAB[i].dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        preAB[i].offset = 0;
+        preAB[i].size = VK_WHOLE_SIZE;
+    }
+    preAB[0].buffer = bufferA;
+    preAB[1].buffer = bufferB;
+
+    vkCmdPipelineBarrier(
+        cmdA,
+        VK_PIPELINE_STAGE_TRANSFER_BIT,
+        VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+        0,
+        0, nullptr,
+        2, preAB,
+        0, nullptr
+    );
+
+    vkCmdBindPipeline(cmdA, VK_PIPELINE_BIND_POINT_COMPUTE, computePipeline);
+    vkCmdBindDescriptorSets(cmdA, VK_PIPELINE_BIND_POINT_COMPUTE, pipelineLayout, 0, 1, &descriptorSet, 0, nullptr);
+
+    int dims[3] = { M, N, K };
+    vkCmdPushConstants(cmdA, pipelineLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(int) * 3, dims);
+
+    vkCmdDispatch(cmdA, (uint32_t)std::ceil(N / 8.0), (uint32_t)std::ceil(M / 8.0), 1);
+
+    // 故意不写：C 的 COMPUTE 写 -> TRANSFER 读 的 post barrier
+    VK_CHECK(vkEndCommandBuffer(cmdA));
+
+    // 录制 cmdB：马上读 C 并拷到 staging（无任何 barrier）
+    VK_CHECK(vkBeginCommandBuffer(cmdB, &begin));
+    VkBufferCopy copy{};
+    copy.srcOffset = 0;
+    copy.dstOffset = 0;
+    copy.size = sizeC;
+    vkCmdCopyBuffer(cmdB, bufferC, staging, 1, &copy);
+    VK_CHECK(vkEndCommandBuffer(cmdB));
+
+    // 同一队列按顺序提交：执行顺序被保证，但内存可见性未保证
+    VkCommandBuffer toSubmit[2] = { cmdA, cmdB };
+    VkSubmitInfo submit{};
+    submit.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
+    submit.commandBufferCount = 2;
+    submit.pCommandBuffers = toSubmit;
+
+    VkFence fence;
+    VkFenceCreateInfo fi{ VK_STRUCTURE_TYPE_FENCE_CREATE_INFO };
+    VK_CHECK(vkCreateFence(device, &fi, nullptr, &fence));
+    VK_CHECK(vkQueueSubmit(computeQueue, 1, &submit, fence));
+    VK_CHECK(vkWaitForFences(device, 1, &fence, VK_TRUE, UINT64_MAX));
+    vkDestroyFence(device, fence, nullptr);
+
+    // 读回并对比
+    void* mapped = nullptr;
+    VK_CHECK(vkMapMemory(device, stagingMem, 0, sizeC, 0, &mapped));
+    std::vector<float> result(M * N);
+    memcpy(result.data(), mapped, sizeC);
+    vkUnmapMemory(device, stagingMem);
+
+    int err = 0;
+    const float eps = 1e-4f;
+    for (int i = 0; i < M * N; ++i) {
+        if (std::fabs(result[i] - expectedC[i]) > eps) {
+            if (err < 10) {
+                std::cerr << "[NoBarrier] Mismatch at " << i << ": GPU=" << result[i] << " CPU=" << expectedC[i] << std::endl;
+            }
+            ++err;
+        }
+    }
+    if (err == 0) {
+        std::cout << "[NoBarrier] Results happened to match (not guaranteed by spec)." << std::endl;
+        std::cout << "Enable synchronization validation to see the hazard warning." << std::endl;
+    } else {
+        std::cerr << "[NoBarrier] Verification failed with " << err << " errors (expected: lack of visibility)." << std::endl;
+    }
+
+    // 清理
+    vkDestroyBuffer(device, staging, nullptr);
+    vkFreeMemory(device, stagingMem, nullptr);
+    vkFreeCommandBuffers(device, commandPool, 2, cmdbufs);
+}
+
+void VulkanComputeSetup::demoWithBarrier(const std::vector<float>& expectedC) {
+    std::cout << "[Demo] Same-queue cross-cmdBuffer with barrier (correct)" << std::endl;
+
+    VkDeviceSize sizeC = sizeof(float) * M * N;
+    VkBuffer staging; VkDeviceMemory stagingMem;
+    createBuffer(sizeC, VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+                 VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
+                 staging, stagingMem);
+
+    VkCommandBufferAllocateInfo alloc{};
+    alloc.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO;
+    alloc.commandPool = commandPool;
+    alloc.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
+    alloc.commandBufferCount = 2;
+
+    VkCommandBuffer cmdbufs[2];
+    VK_CHECK(vkAllocateCommandBuffers(device, &alloc, cmdbufs));
+    VkCommandBuffer cmdA = cmdbufs[0];
+    VkCommandBuffer cmdB = cmdbufs[1];
+
+    VkCommandBufferBeginInfo begin{};
+    begin.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
+
+    // cmdA：同上，包含 A/B 的 pre-barrier
+    VK_CHECK(vkBeginCommandBuffer(cmdA, &begin));
+    VkBufferMemoryBarrier preAB[2]{};
+    for (int i = 0; i < 2; ++i) {
+        preAB[i].sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER;
+        preAB[i].srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+        preAB[i].dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+        preAB[i].srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        preAB[i].dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        preAB[i].offset = 0;
+        preAB[i].size = VK_WHOLE_SIZE;
+    }
+    preAB[0].buffer = bufferA;
+    preAB[1].buffer = bufferB;
+    vkCmdPipelineBarrier(cmdA, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                         0, 0, nullptr, 2, preAB, 0, nullptr);
+
+    vkCmdBindPipeline(cmdA, VK_PIPELINE_BIND_POINT_COMPUTE, computePipeline);
+    vkCmdBindDescriptorSets(cmdA, VK_PIPELINE_BIND_POINT_COMPUTE, pipelineLayout, 0, 1, &descriptorSet, 0, nullptr);
+    int dims[3] = { M, N, K };
+    vkCmdPushConstants(cmdA, pipelineLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(int) * 3, dims);
+    vkCmdDispatch(cmdA, (uint32_t)std::ceil(N / 8.0), (uint32_t)std::ceil(M / 8.0), 1);
+    VK_CHECK(vkEndCommandBuffer(cmdA));
+
+    // cmdB：在拷贝前加 barrier，建立 COMPUTE 写 -> TRANSFER 读 的内存依赖
+    VK_CHECK(vkBeginCommandBuffer(cmdB, &begin));
+
+    VkBufferMemoryBarrier post{};
+    post.sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER;
+    post.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
+    post.dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
+    post.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    post.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    post.buffer = bufferC;
+    post.offset = 0;
+    post.size = VK_WHOLE_SIZE;
+
+    vkCmdPipelineBarrier(
+        cmdB,
+        VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+        VK_PIPELINE_STAGE_TRANSFER_BIT,
+        0,
+        0, nullptr,
+        1, &post,
+        0, nullptr
+    );
+
+    VkBufferCopy copy{};
+    copy.size = sizeC;
+    vkCmdCopyBuffer(cmdB, bufferC, staging, 1, &copy);
+    VK_CHECK(vkEndCommandBuffer(cmdB));
+
+    VkCommandBuffer toSubmit[2] = { cmdA, cmdB };
+    VkSubmitInfo submit{};
+    submit.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
+    submit.commandBufferCount = 2;
+    submit.pCommandBuffers = toSubmit;
+
+    VkFence fence;
+    VkFenceCreateInfo fi{ VK_STRUCTURE_TYPE_FENCE_CREATE_INFO };
+    VK_CHECK(vkCreateFence(device, &fi, nullptr, &fence));
+    VK_CHECK(vkQueueSubmit(computeQueue, 1, &submit, fence));
+    VK_CHECK(vkWaitForFences(device, 1, &fence, VK_TRUE, UINT64_MAX));
+    vkDestroyFence(device, fence, nullptr);
+
+    void* mapped = nullptr;
+    VK_CHECK(vkMapMemory(device, stagingMem, 0, sizeC, 0, &mapped));
+    std::vector<float> result(M * N);
+    memcpy(result.data(), mapped, sizeC);
+    vkUnmapMemory(device, stagingMem);
+
+    int err = 0;
+    const float eps = 1e-4f;
+    for (int i = 0; i < M * N; ++i) {
+        if (std::fabs(result[i] - expectedC[i]) > eps) {
+            if (err < 10) {
+                std::cerr << "[WithBarrier] Mismatch at " << i << ": GPU=" << result[i] << " CPU=" << expectedC[i] << std::endl;
+            }
+            ++err;
+        }
+    }
+    if (err == 0) {
+        std::cout << "[WithBarrier] Verification successful." << std::endl;
+    } else {
+        std::cerr << "[WithBarrier] Verification failed with " << err << " errors." << std::endl;
+    }
+
+    vkDestroyBuffer(device, staging, nullptr);
+    vkFreeMemory(device, stagingMem, nullptr);
+    vkFreeCommandBuffers(device, commandPool, 2, cmdbufs);
+}
+
+
+void VulkanComputeSetup::demoTransferNoBarrier() {
+    std::cout << "[Demo] Same-queue Transfer->Transfer across cmdBuffers without barrier" << std::endl;
+
+    VkDeviceSize sizeC = sizeof(float) * M * N;
+    VkBuffer staging; VkDeviceMemory stagingMem;
+    createBuffer(sizeC, VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+                 VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
+                 staging, stagingMem);
+
+    VkCommandBufferAllocateInfo alloc{ VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO };
+    alloc.commandPool = commandPool;
+    alloc.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
+    alloc.commandBufferCount = 2;
+    VkCommandBuffer cmdbufs[2];
+    VK_CHECK(vkAllocateCommandBuffers(device, &alloc, cmdbufs));
+    VkCommandBuffer cmdA = cmdbufs[0];
+    VkCommandBuffer cmdB = cmdbufs[1];
+
+    VkCommandBufferBeginInfo begin{ VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO };
+
+    // cmdA: TRANSFER 写 C
+    VK_CHECK(vkBeginCommandBuffer(cmdA, &begin));
+    vkCmdFillBuffer(cmdA, bufferC, 0, sizeC, 0x3f800000u); // 1.0f 的比特型式
+    VK_CHECK(vkEndCommandBuffer(cmdA));
+
+    // cmdB: 立刻 TRANSFER 读 C（无 barrier）
+    VK_CHECK(vkBeginCommandBuffer(cmdB, &begin));
+
+    // 注释掉下面的部分，就会获得一个同步的错误
+    VkBufferMemoryBarrier bufBarrier{};
+    bufBarrier.sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER;
+    bufBarrier.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+    bufBarrier.dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
+    bufBarrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    bufBarrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    bufBarrier.buffer = bufferC;
+    bufBarrier.offset = 0;
+    bufBarrier.size = VK_WHOLE_SIZE;
+
+    vkCmdPipelineBarrier(
+        cmdB,
+        VK_PIPELINE_STAGE_TRANSFER_BIT,  // srcStage: 填充发生在 TRANSFER
+        VK_PIPELINE_STAGE_TRANSFER_BIT,  // dstStage: 拷贝也在 TRANSFER
+        0,
+        0, nullptr,
+        1, &bufBarrier,
+        0, nullptr
+    );
+
+    VkBufferCopy copy{ .size = sizeC };
+    vkCmdCopyBuffer(cmdB, bufferC, staging, 1, &copy);
+    VK_CHECK(vkEndCommandBuffer(cmdB));
+
+    VkSubmitInfo submit{ VK_STRUCTURE_TYPE_SUBMIT_INFO };
+    VkCommandBuffer toSubmit[2] = { cmdA, cmdB };
+    submit.commandBufferCount = 2;
+    submit.pCommandBuffers = toSubmit;
+
+    VkFence fence; VkFenceCreateInfo fi{ VK_STRUCTURE_TYPE_FENCE_CREATE_INFO };
+    VK_CHECK(vkCreateFence(device, &fi, nullptr, &fence));
+    VK_CHECK(vkQueueSubmit(computeQueue, 1, &submit, fence));
+    VK_CHECK(vkWaitForFences(device, 1, &fence, VK_TRUE, UINT64_MAX));
+    vkDestroyFence(device, fence, nullptr);
+
+    // 读回，结果可能“碰巧正确”（实现细节），关键是验证层应报 SYNC-HAZARD
+    void* mapped = nullptr;
+    VK_CHECK(vkMapMemory(device, stagingMem, 0, sizeC, 0, &mapped));
+    float v = *(reinterpret_cast<float*>(mapped));
+    vkUnmapMemory(device, stagingMem);
+    std::cout << "[TransferNoBarrier] First float read-back = " << v << " (driver-dependent; spec does not guarantee)" << std::endl;
+
+    vkDestroyBuffer(device, staging, nullptr);
+    vkFreeMemory(device, stagingMem, nullptr);
+    vkFreeCommandBuffers(device, commandPool, 2, cmdbufs);
 }
