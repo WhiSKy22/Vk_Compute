@@ -1,0 +1,19 @@
+#version 450
+layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+
+layout(std430, binding = 0) readonly buffer InC {
+    float data[];
+} C;
+
+layout(std430, binding = 1) readonly buffer InD {
+    float data[];
+} D;
+
+layout(std430, binding = 2) writeonly buffer OutE {
+    float data[];
+} E;
+
+void main() {
+    uint idx = gl_GlobalInvocationID.x;
+    E.data[idx] = C.data[idx] * D.data[idx];
+}

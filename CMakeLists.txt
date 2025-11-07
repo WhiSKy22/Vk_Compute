@@ -1,30 +1,22 @@
-cmake_minimum_required(VERSION 3.10)
-project(VulkanCompute)
+cmake_minimum_required(VERSION 3.20)
 
-set(CMAKE_CXX_STANDARD 17)
-set(CMAKE_CXX_STANDARD_REQUIRED ON)
+project(vk_compute_lib LANGUAGES CXX)
+
+set(CMAKE_CXX_STANDARD 20)
 
 find_package(Vulkan REQUIRED)
 
-set(COMPUTE_LIB_SOURCES
-    src/VulkanWrapper/InstanceManager.cpp
-    src/VulkanWrapper/DeviceManager.cpp
-    src/VulkanWrapper/BufferManager.cpp
+add_library(Vk_Compute STATIC
+    src/VkContext.cpp
+    src/Tensor.cpp
+    src/ComputeOp.cpp
+    src/Executor.cpp
 )
 
-add_library(vulkan_compute_lib ${COMPUTE_LIB_SOURCES})
-target_include_directories(vulkan_compute_lib
-    PUBLIC
-        include
-        ${Vulkan_INCLUDE_DIRS}
-)
-target_link_libraries(vulkan_compute_lib
-    PUBLIC
-        ${Vulkan_LIBRARIES}
-)
+target_include_directories(Vk_Compute PUBLIC include)
 
-add_executable(vulkan_compute
-    main.cpp
-)
+target_link_libraries(Vk_Compute PUBLIC Vulkan::Vulkan)
 
-target_link_libraries(vulkan_compute PRIVATE vulkan_compute_lib)
+add_executable(demo main.cpp)
+
+target_link_libraries(demo PRIVATE Vk_Compute)

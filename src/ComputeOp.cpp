@@ -1,0 +1,142 @@
+#include "Vk_Compute/ComputeOp.hpp"
+#include <fstream>
+#include <stdexcept>
+
+using namespace vkcompute;
+
+namespace {
+
+std::vector<char> loadFile(const std::string& path) {
+    std::ifstream file(path, std::ios::ate | std::ios::binary);
+    if (!file) throw std::runtime_error("Shader not found: " + path);
+    size_t size = static_cast<size_t>(file.tellg());
+    std::vector<char> buffer(size);
+    file.seekg(0);
+    file.read(buffer.data(), size);
+    return buffer;
+}
+
+VkDescriptorType tensorDescriptorType(const Tensor& tensor) {
+    return tensor.spec().usage == TensorUsage::Static
+        ? VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER
+        : VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+}
+
+}
+
+ComputeOp::ComputeOp(const VkContext& ctx, const ComputeOpSpec& spec)
+    : ctx_(ctx), spec_(spec) {
+    createShaderModule();
+    createPipelineLayout();
+    createPipeline();
+    allocateDescriptorSet();
+    updateDescriptorSet();
+}
+
+ComputeOp::~ComputeOp() {
+    if (pipeline_) vkDestroyPipeline(ctx_.device(), pipeline_, nullptr);
+    if (pipelineLayout_) vkDestroyPipelineLayout(ctx_.device(), pipelineLayout_, nullptr);
+    if (descriptorSetLayout_) vkDestroyDescriptorSetLayout(ctx_.device(), descriptorSetLayout_, nullptr);
+    if (shaderModule_) vkDestroyShaderModule(ctx_.device(), shaderModule_, nullptr);
+}
+
+// Set shaderModule_
+void ComputeOp::createShaderModule() {
+    auto code = loadFile(spec_.shaderPath);
+    VkShaderModuleCreateInfo info{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
+    info.codeSize = code.size();
+    info.pCode = reinterpret_cast<const uint32_t*>(code.data());
+    if (vkCreateShaderModule(ctx_.device(), &info, nullptr, &shaderModule_) != VK_SUCCESS) {
+        throw std::runtime_error("Failed shader module");
+    }
+}
+
+void ComputeOp::createPipelineLayout() {
+    std::vector<VkDescriptorSetLayoutBinding> bindings;
+    uint32_t bindingIndex = 0;
+    for (size_t i = 0; i < spec_.inputs.size(); ++i) {
+        VkDescriptorSetLayoutBinding binding{};
+        binding.binding = bindingIndex++;
+        binding.descriptorCount = 1;
+        binding.descriptorType = tensorDescriptorType(*(spec_.inputs[i]));
+        binding.stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
+        bindings.push_back(binding);
+    }
+    for (size_t i = 0; i < spec_.outputs.size(); ++i) {
+        VkDescriptorSetLayoutBinding binding{};
+        binding.binding = bindingIndex++;
+        binding.descriptorCount = 1;
+        binding.descriptorType = tensorDescriptorType(*(spec_.outputs[i]));
+        binding.stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
+        bindings.push_back(binding);
+    }
+    VkDescriptorSetLayoutCreateInfo layoutInfo{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
+    layoutInfo.bindingCount = static_cast<uint32_t>(bindings.size());
+    layoutInfo.pBindings = bindings.data();
+    if (vkCreateDescriptorSetLayout(ctx_.device(), &layoutInfo, nullptr, &descriptorSetLayout_) != VK_SUCCESS) {
+        throw std::runtime_error("Failed descriptor layout");
+    }
+    VkPipelineLayoutCreateInfo pipelineInfo{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
+    pipelineInfo.setLayoutCount = 1;
+    pipelineInfo.pSetLayouts = &descriptorSetLayout_;
+    if (vkCreatePipelineLayout(ctx_.device(), &pipelineInfo, nullptr, &pipelineLayout_) != VK_SUCCESS) {
+        throw std::runtime_error("Failed pipeline layout");
+    }
+}
+
+// Create pipeline according to shaderModule and pipelineLayout
+void ComputeOp::createPipeline() {
+    VkPipelineShaderStageCreateInfo stage{VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO};
+    stage.stage = VK_SHADER_STAGE_COMPUTE_BIT;
+    stage.module = shaderModule_;
+    stage.pName = "main";
+
+    VkComputePipelineCreateInfo info{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
+    info.stage = stage;
+    info.layout = pipelineLayout_;
+    if (vkCreateComputePipelines(ctx_.device(), VK_NULL_HANDLE, 1, &info, nullptr, &pipeline_) != VK_SUCCESS) {
+        throw std::runtime_error("Failed compute pipeline");
+    }
+}
+
+void ComputeOp::allocateDescriptorSet() {
+    VkDescriptorSetAllocateInfo alloc{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
+    alloc.descriptorPool = ctx_.descriptorPool();
+    alloc.descriptorSetCount = 1;
+    alloc.pSetLayouts = &descriptorSetLayout_;
+    if (vkAllocateDescriptorSets(ctx_.device(), &alloc, &descriptorSet_) != VK_SUCCESS) {
+        throw std::runtime_error("Failed descriptor set");
+    }
+}
+
+void ComputeOp::updateDescriptorSet() {
+    std::vector<VkWriteDescriptorSet> writes;
+    std::vector<VkDescriptorBufferInfo> bufferInfos;
+    bufferInfos.reserve(spec_.inputs.size() + spec_.outputs.size());
+    writes.reserve(spec_.inputs.size() + spec_.outputs.size());
+    uint32_t binding = 0;
+
+    auto addBuffer = [&](Tensor* tensor) {
+        bufferInfos.push_back(VkDescriptorBufferInfo{tensor->buffer(), 0, tensor->size()});
+        VkWriteDescriptorSet write{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
+        write.dstSet = descriptorSet_;
+        write.dstBinding = binding++;
+        write.descriptorCount = 1;
+        write.descriptorType = tensorDescriptorType(*tensor);
+        write.pBufferInfo = &bufferInfos.back();
+        writes.push_back(write);
+    };
+
+    for (auto* tensor : spec_.inputs) addBuffer(tensor);
+    for (auto* tensor : spec_.outputs) addBuffer(tensor);
+
+    vkUpdateDescriptorSets(ctx_.device(), static_cast<uint32_t>(writes.size()), writes.data(), 0, nullptr);
+}
+
+
+void ComputeOp::record(VkCommandBuffer cmd) const {
+    auto ls = spec_.ls;
+    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pipeline_);
+    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pipelineLayout_, 0, 1, &descriptorSet_, 0, nullptr);
+    vkCmdDispatch(cmd, ls.x, ls.y, ls.z);
+}

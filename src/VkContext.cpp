@@ -1,10 +1,9 @@
-#include "compute/VulkanWrapper/InstanceManager.h"
+#include "Vk_Compute/VkContext.hpp"
 #include <stdexcept>
-#include <cstring>
+#include <vector>
 
-namespace compute::core {
+using namespace vkcompute;
 
-namespace {
 VKAPI_ATTR VkBool32 VKAPI_CALL DebugCallback(
     VkDebugUtilsMessageSeverityFlagBitsEXT severity,
     VkDebugUtilsMessageTypeFlagsEXT type,
@@ -16,41 +15,30 @@ VKAPI_ATTR VkBool32 VKAPI_CALL DebugCallback(
     // TODO: route to logging system
     return VK_FALSE;
 }
-} // namespace
 
-InstanceManager::InstanceManager() = default;
+VkContext::VkContext(bool enabelValidation) {
+    validationEnabled_ = enabelValidation && checkValidationLayerSupport();
+    createInstance();
 
-InstanceManager::~InstanceManager() {
-    Shutdown();
-}
-
-VkInstance InstanceManager::GetInstance() const {
-    return instance_;
-}
-
-VkDebugUtilsMessengerEXT InstanceManager::GetDebugMessenger() const {
-    return debugMessenger_;
-}
-
-void InstanceManager::Initialize(bool enableValidationLayers) {
-    validationEnabled_ = enableValidationLayers && CheckValidationLayerSupport();
-    CreateInstance();
     if (validationEnabled_) {
-        SetupDebugMessenger();
+        setupDebugMessenger();
     }
+
+    pickPhysicalDevice();
+    createDevice();
+    createCommandPool();
+    createDescriptorPool();
 }
 
-void InstanceManager::Shutdown() {
-    if (validationEnabled_) {
-        DestroyDebugMessenger();
-    }
-    if (instance_ != VK_NULL_HANDLE) {
-        vkDestroyInstance(instance_, nullptr);
-        instance_ = VK_NULL_HANDLE;
-    }
+VkContext::~VkContext() {
+    if (descriptorPool_) vkDestroyDescriptorPool(device_, descriptorPool_, nullptr);
+    if (commandPool_) vkDestroyCommandPool(device_, commandPool_, nullptr);
+    if (device_) vkDestroyDevice(device_, nullptr);
+    if (validationEnabled_) destroyDebugMessenger();
+    if (instance_) vkDestroyInstance(instance_, nullptr);
 }
 
-void InstanceManager::CreateInstance() {
+void VkContext::createInstance() {
     enabledLayers_.clear();
     requiredExtensions_.clear();
 
@@ -144,7 +132,56 @@ void InstanceManager::CreateInstance() {
     }
 }
 
-bool InstanceManager::CheckValidationLayerSupport() const {
+void VkContext::findQueueFamily(VkPhysicalDevice device) {
+    uint32_t count = 0;
+    vkGetPhysicalDeviceQueueFamilyProperties(device, &count, nullptr);
+    std::vector<VkQueueFamilyProperties> families(count);
+    vkGetPhysicalDeviceQueueFamilyProperties(device, &count, families.data());
+    for (uint32_t i = 0; i < count; ++i) {
+        if (families[i].queueFlags & VK_QUEUE_COMPUTE_BIT) {
+            queueFamilyIndex_.computeFamily = i;
+            break;
+        }
+    }
+    return;
+}
+
+void VkContext::setupDebugMessenger() {
+    auto createFunc = reinterpret_cast<PFN_vkCreateDebugUtilsMessengerEXT>(
+        vkGetInstanceProcAddr(instance_, "vkCreateDebugUtilsMessengerEXT"));
+    if (!createFunc) {
+        throw std::runtime_error("Failed to load vkCreateDebugUtilsMessengerEXT.");
+    }
+
+    VkDebugUtilsMessengerCreateInfoEXT createInfo{
+        VK_STRUCTURE_TYPE_DEBUG_UTILS_MESSENGER_CREATE_INFO_EXT,
+        nullptr,
+        0,
+        VK_DEBUG_UTILS_MESSAGE_SEVERITY_WARNING_BIT_EXT | VK_DEBUG_UTILS_MESSAGE_SEVERITY_ERROR_BIT_EXT,
+        VK_DEBUG_UTILS_MESSAGE_TYPE_GENERAL_BIT_EXT | VK_DEBUG_UTILS_MESSAGE_TYPE_VALIDATION_BIT_EXT |
+            VK_DEBUG_UTILS_MESSAGE_TYPE_PERFORMANCE_BIT_EXT,
+        DebugCallback,
+        nullptr};
+
+    if (createFunc(instance_, &createInfo, nullptr, &debugMessenger_) != VK_SUCCESS) {
+        throw std::runtime_error("Failed to create debug messenger.");
+    }
+    return;
+}
+
+void VkContext::destroyDebugMessenger() {
+    if (debugMessenger_ == VK_NULL_HANDLE) {
+        return;
+    }
+    auto destroyFunc = reinterpret_cast<PFN_vkDestroyDebugUtilsMessengerEXT>(
+        vkGetInstanceProcAddr(instance_, "vkDestroyDebugUtilsMessengerEXT"));
+    if (destroyFunc) {
+        destroyFunc(instance_, debugMessenger_, nullptr);
+    }
+    debugMessenger_ = VK_NULL_HANDLE;
+}
+
+bool VkContext::checkValidationLayerSupport() const {
     uint32_t layerCount = 0;
     vkEnumerateInstanceLayerProperties(&layerCount, nullptr);
     std::vector<VkLayerProperties> availableLayers(layerCount);
@@ -166,38 +203,61 @@ bool InstanceManager::CheckValidationLayerSupport() const {
     return true;
 }
 
-void InstanceManager::SetupDebugMessenger() {
-    auto createFunc = reinterpret_cast<PFN_vkCreateDebugUtilsMessengerEXT>(
-        vkGetInstanceProcAddr(instance_, "vkCreateDebugUtilsMessengerEXT"));
-    if (!createFunc) {
-        throw std::runtime_error("Failed to load vkCreateDebugUtilsMessengerEXT.");
+void VkContext::pickPhysicalDevice() {
+    uint32_t count = 0;
+    vkEnumeratePhysicalDevices(instance_, &count, nullptr);
+    if (count == 0) throw std::runtime_error("No Vulkan device");
+    std::vector<VkPhysicalDevice> devices(count);
+    vkEnumeratePhysicalDevices(instance_, &count, devices.data());
+    for (auto dev : devices) {
+        findQueueFamily(dev);
+        if (queueFamilyIndex_.isComplete()) {
+            physicalDevice_ = dev;
+            return;
+        }
     }
+    throw std::runtime_error("No suitable device");
+}
 
-    VkDebugUtilsMessengerCreateInfoEXT createInfo{
-        VK_STRUCTURE_TYPE_DEBUG_UTILS_MESSENGER_CREATE_INFO_EXT,
-        nullptr,
-        0,
-        VK_DEBUG_UTILS_MESSAGE_SEVERITY_WARNING_BIT_EXT | VK_DEBUG_UTILS_MESSAGE_SEVERITY_ERROR_BIT_EXT,
-        VK_DEBUG_UTILS_MESSAGE_TYPE_GENERAL_BIT_EXT | VK_DEBUG_UTILS_MESSAGE_TYPE_VALIDATION_BIT_EXT |
-            VK_DEBUG_UTILS_MESSAGE_TYPE_PERFORMANCE_BIT_EXT,
-        DebugCallback,
-        nullptr};
+void VkContext::createDevice() {
+    float priority = 1.0f;
+    VkDeviceQueueCreateInfo queueInfo{VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO};
+    queueInfo.queueFamilyIndex = queueFamilyIndex_.computeFamily;
+    queueInfo.queueCount = 1;
+    queueInfo.pQueuePriorities = &priority;
 
-    if (createFunc(instance_, &createInfo, nullptr, &debugMessenger_) != VK_SUCCESS) {
-        throw std::runtime_error("Failed to create debug messenger.");
+    VkDeviceCreateInfo createInfo{VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO};
+    createInfo.queueCreateInfoCount = 1;
+    createInfo.pQueueCreateInfos = &queueInfo;
+
+    if (vkCreateDevice(physicalDevice_, &createInfo, nullptr, &device_) != VK_SUCCESS) {
+        throw std::runtime_error("Failed to create device");
+    }
+    vkGetDeviceQueue(device_, queueFamilyIndex_.computeFamily, 0, &computeQueue_);
+}
+
+void VkContext::createCommandPool() {
+    VkCommandPoolCreateInfo info{VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO};
+    info.flags = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT;
+    info.queueFamilyIndex = queueFamilyIndex_.computeFamily;
+    if (vkCreateCommandPool(device_, &info, nullptr, &commandPool_) != VK_SUCCESS) {
+        throw std::runtime_error("Failed command pool");
     }
 }
 
-void InstanceManager::DestroyDebugMessenger() {
-    if (debugMessenger_ == VK_NULL_HANDLE) {
-        return;
-    }
-    auto destroyFunc = reinterpret_cast<PFN_vkDestroyDebugUtilsMessengerEXT>(
-        vkGetInstanceProcAddr(instance_, "vkDestroyDebugUtilsMessengerEXT"));
-    if (destroyFunc) {
-        destroyFunc(instance_, debugMessenger_, nullptr);
-    }
-    debugMessenger_ = VK_NULL_HANDLE;
-}
+void VkContext::createDescriptorPool() {
+    std::array<VkDescriptorPoolSize, 2> tempArray;
+    tempArray[0].type = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+    tempArray[0].descriptorCount = 64;
+    tempArray[1].type = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
+    tempArray[1].descriptorCount = 64;
 
-} // namespace compute::core
+    VkDescriptorPoolCreateInfo info{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
+    info.poolSizeCount = 2;
+    info.pPoolSizes = tempArray.data();
+    info.maxSets = 64;
+
+    if (vkCreateDescriptorPool(device_, &info, nullptr, &descriptorPool_) != VK_SUCCESS) {
+        throw std::runtime_error("Failed descriptor pool");
+    }
+}
