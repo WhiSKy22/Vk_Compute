@@ -9,7 +9,7 @@ int main() {
     VkContext ctx(true);
 
     Runtime runtime(ctx);
-    runtime.setPrecision(Precision::FP32); // switch to Precision::FP16 to enable fp16 path
+    runtime.setPrecision(Precision::FP16); // switch to Precision::FP16 to enable fp16 path
 
     uint32_t arrayLen = 64;
 

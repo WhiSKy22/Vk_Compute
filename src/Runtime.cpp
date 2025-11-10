@@ -20,6 +20,9 @@ void Runtime::setPrecision(Precision precision) {
     if (!tensors_.empty() || !ops_.empty()) {
         throw std::runtime_error("Precision must be set before creating tensors or ops.");
     }
+    if (precision == Precision::FP16 && !ctx_.supportsFP16()) {
+        throw std::runtime_error("Device does not support FP16 computation.");
+    }
     precision_ = precision;
 }
 

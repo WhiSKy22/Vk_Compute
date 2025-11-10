@@ -4,7 +4,6 @@
 #include "ComputeOp.hpp"
 #include <memory>
 #include <vector>
-#include "Util.hpp"
 
 namespace vkcompute {
 class Runtime {

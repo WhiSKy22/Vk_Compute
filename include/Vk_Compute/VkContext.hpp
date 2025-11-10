@@ -2,7 +2,6 @@
 #include <vulkan/vulkan.h>
 #include <vector>
 #include <string>
-#include "Util.hpp"
 
 namespace vkcompute {
 
@@ -20,6 +19,7 @@ public:
     VkQueue computeQueue() const { return computeQueue_; }
     VkCommandPool commandPool() const { return commandPool_; }
     VkDescriptorPool descriptorPool() const { return descriptorPool_; }
+    bool supportsFP16() const { return supportsFP16_; }
 
 // Instance related
 private:
@@ -38,10 +38,12 @@ private:
     void findQueueFamily(VkPhysicalDevice dev);
     void pickPhysicalDevice();
     void createDevice();
+    bool checkFP16Support(VkPhysicalDevice device);
     VkPhysicalDevice physicalDevice_{VK_NULL_HANDLE};
     VkDevice device_{VK_NULL_HANDLE};
     QueueFamilyIndex queueFamilyIndex_{};
     VkQueue computeQueue_{VK_NULL_HANDLE};
+    bool supportsFP16_{false};
 
 // Command pool
 private:

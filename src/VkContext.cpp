@@ -1,6 +1,8 @@
 #include "Vk_Compute/VkContext.hpp"
 #include <stdexcept>
 #include <vector>
+#include <cstring>
+#include <algorithm>
 
 using namespace vkcompute;
 
@@ -44,7 +46,6 @@ void VkContext::createInstance() {
 
     uint32_t globalExtCount = 0;
     vkEnumerateInstanceExtensionProperties(nullptr, &globalExtCount, nullptr);
-    // Get all extensions.
     std::vector<VkExtensionProperties> globalExtensions(globalExtCount);
     vkEnumerateInstanceExtensionProperties(nullptr, &globalExtCount, globalExtensions.data());
 
@@ -55,25 +56,24 @@ void VkContext::createInstance() {
                            });
     };
 
-    // check and add extension VK_KHR_PORTABILITY_ENUMERATION_EXTENSION_NAME
     bool portabilityEnabled = false;
     if (hasGlobalExt(VK_KHR_PORTABILITY_ENUMERATION_EXTENSION_NAME)) {
         requiredExtensions_.push_back(VK_KHR_PORTABILITY_ENUMERATION_EXTENSION_NAME);
         portabilityEnabled = true;
     }
 
-    // check and add extension VK_EXT_DEBUG_UTILS_EXTENSION_NAME
     bool debugUtilsEnabled = false;
     if (hasGlobalExt(VK_EXT_DEBUG_UTILS_EXTENSION_NAME)) {
         requiredExtensions_.push_back(VK_EXT_DEBUG_UTILS_EXTENSION_NAME);
         debugUtilsEnabled = true;
     }
 
-    // check and add extension VK_EXT_VALIDATION_FEATURES_EXTENSION_NAME
-    // check and add layer VK_LAYER_KHRONOS_validation
     bool validationFeaturesAvailable = false;
     if (validationEnabled_) {
-        requiredExtensions_.push_back(VK_EXT_VALIDATION_FEATURES_EXTENSION_NAME);
+        if (hasGlobalExt(VK_EXT_VALIDATION_FEATURES_EXTENSION_NAME)) {
+            requiredExtensions_.push_back(VK_EXT_VALIDATION_FEATURES_EXTENSION_NAME);
+            validationFeaturesAvailable = true;
+        }
         enabledLayers_.push_back("VK_LAYER_KHRONOS_validation");
     }
 
@@ -113,7 +113,6 @@ void VkContext::createInstance() {
     std::array<VkValidationFeatureEnableEXT, 1> enabledValidationFeatures{
         VK_VALIDATION_FEATURE_ENABLE_SYNCHRONIZATION_VALIDATION_EXT};
 
-    // check and add debugger and validationFeatures
     if (validationEnabled_ && validationFeaturesAvailable) {
         validationFeatures = {
             VK_STRUCTURE_TYPE_VALIDATION_FEATURES_EXT,
@@ -203,6 +202,44 @@ bool VkContext::checkValidationLayerSupport() const {
     return true;
 }
 
+bool VkContext::checkFP16Support(VkPhysicalDevice device) {
+    // Check for required extensions
+    uint32_t extCount = 0;
+    vkEnumerateDeviceExtensionProperties(device, nullptr, &extCount, nullptr);
+    std::vector<VkExtensionProperties> availableExts(extCount);
+    vkEnumerateDeviceExtensionProperties(device, nullptr, &extCount, availableExts.data());
+
+    auto hasExt = [&](const char* name) {
+        return std::any_of(availableExts.begin(), availableExts.end(),
+                           [&](const VkExtensionProperties& ext) {
+                               return std::strcmp(ext.extensionName, name) == 0;
+                           });
+    };
+
+    bool hasShaderFloat16 = hasExt(VK_KHR_SHADER_FLOAT16_INT8_EXTENSION_NAME);
+    bool has16BitStorage = hasExt(VK_KHR_16BIT_STORAGE_EXTENSION_NAME);
+
+    if (!hasShaderFloat16 || !has16BitStorage) {
+        return false;
+    }
+
+    // Check features using feature chain
+    VkPhysicalDeviceShaderFloat16Int8Features float16Features{
+        VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_FLOAT16_INT8_FEATURES};
+    VkPhysicalDevice16BitStorageFeatures storage16Features{
+        VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_16BIT_STORAGE_FEATURES};
+
+    float16Features.pNext = &storage16Features;
+
+    VkPhysicalDeviceFeatures2 features2{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2};
+    features2.pNext = &float16Features;
+
+    vkGetPhysicalDeviceFeatures2(device, &features2);
+
+    return float16Features.shaderFloat16 == VK_TRUE &&
+           storage16Features.storageBuffer16BitAccess == VK_TRUE;
+}
+
 void VkContext::pickPhysicalDevice() {
     uint32_t count = 0;
     vkEnumeratePhysicalDevices(instance_, &count, nullptr);
@@ -213,6 +250,7 @@ void VkContext::pickPhysicalDevice() {
         findQueueFamily(dev);
         if (queueFamilyIndex_.isComplete()) {
             physicalDevice_ = dev;
+            supportsFP16_ = checkFP16Support(dev);
             return;
         }
     }
@@ -226,9 +264,31 @@ void VkContext::createDevice() {
     queueInfo.queueCount = 1;
     queueInfo.pQueuePriorities = &priority;
 
+    std::vector<const char*> deviceExtensions;
+    void* pNext = nullptr;
+
+    VkPhysicalDeviceShaderFloat16Int8Features float16Features{
+        VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_FLOAT16_INT8_FEATURES};
+    VkPhysicalDevice16BitStorageFeatures storage16Features{
+        VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_16BIT_STORAGE_FEATURES};
+
+    if (supportsFP16_) {
+        deviceExtensions.push_back(VK_KHR_SHADER_FLOAT16_INT8_EXTENSION_NAME);
+        deviceExtensions.push_back(VK_KHR_16BIT_STORAGE_EXTENSION_NAME);
+
+        float16Features.shaderFloat16 = VK_TRUE;
+        storage16Features.storageBuffer16BitAccess = VK_TRUE;
+        
+        float16Features.pNext = &storage16Features;
+        pNext = &float16Features;
+    }
+
     VkDeviceCreateInfo createInfo{VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO};
     createInfo.queueCreateInfoCount = 1;
     createInfo.pQueueCreateInfos = &queueInfo;
+    createInfo.enabledExtensionCount = static_cast<uint32_t>(deviceExtensions.size());
+    createInfo.ppEnabledExtensionNames = deviceExtensions.empty() ? nullptr : deviceExtensions.data();
+    createInfo.pNext = pNext;
 
     if (vkCreateDevice(physicalDevice_, &createInfo, nullptr, &device_) != VK_SUCCESS) {
         throw std::runtime_error("Failed to create device");
