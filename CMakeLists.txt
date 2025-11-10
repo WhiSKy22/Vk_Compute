@@ -4,7 +4,11 @@ project(vk_compute_lib LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 
-find_package(Vulkan REQUIRED)
+if(ANDROID)
+    find_library(VULKAN_LIB vulkan REQUIRED)
+else()
+    find_package(Vulkan REQUIRED)
+endif()
 
 add_library(Vk_Compute STATIC
     src/VkContext.cpp
@@ -15,7 +19,11 @@ add_library(Vk_Compute STATIC
 
 target_include_directories(Vk_Compute PUBLIC include)
 
-target_link_libraries(Vk_Compute PUBLIC Vulkan::Vulkan)
+if(ANDROID)
+    target_link_libraries(Vk_Compute PUBLIC ${VULKAN_LIB})
+else()
+    target_link_libraries(Vk_Compute PUBLIC Vulkan::Vulkan)
+endif()
 
 add_executable(demo main.cpp)
 

@@ -19,6 +19,7 @@ VKAPI_ATTR VkBool32 VKAPI_CALL DebugCallback(
 }
 
 VkContext::VkContext(bool enabelValidation) {
+    enabledVulkan12Features_.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES;
     validationEnabled_ = enabelValidation && checkValidationLayerSupport();
     createInstance();
 
@@ -203,6 +204,30 @@ bool VkContext::checkValidationLayerSupport() const {
 }
 
 bool VkContext::checkFP16Support(VkPhysicalDevice device) {
+    fp16ViaKHR_ = false;
+    enabledVulkan11Features_ = {};
+    enabledVulkan12Features_ = {};
+    enabledVulkan11Features_.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_FEATURES;
+    enabledVulkan12Features_.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES;
+
+    PFN_vkGetPhysicalDeviceFeatures2 getFeatures2 =
+        reinterpret_cast<PFN_vkGetPhysicalDeviceFeatures2>(vkGetInstanceProcAddr(instance_, "vkGetPhysicalDeviceFeatures2"));
+    if (!getFeatures2) {
+        getFeatures2 = reinterpret_cast<PFN_vkGetPhysicalDeviceFeatures2>(vkGetInstanceProcAddr(instance_, "vkGetPhysicalDeviceFeatures2KHR"));
+    }
+    if (!getFeatures2) return false;
+
+    VkPhysicalDeviceFeatures2 features2{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2};
+    enabledVulkan12Features_.pNext = &enabledVulkan11Features_;
+    features2.pNext = &enabledVulkan12Features_;
+    getFeatures2(device, &features2);
+
+    if (enabledVulkan12Features_.shaderFloat16 == VK_TRUE &&
+        enabledVulkan11Features_.storageBuffer16BitAccess == VK_TRUE) {
+        enabledVulkan12Features_.pNext = &enabledVulkan11Features_;
+        return true;
+    }
+
     // Check for required extensions
     uint32_t extCount = 0;
     vkEnumerateDeviceExtensionProperties(device, nullptr, &extCount, nullptr);
@@ -223,19 +248,16 @@ bool VkContext::checkFP16Support(VkPhysicalDevice device) {
         return false;
     }
 
-    // Check features using feature chain
     VkPhysicalDeviceShaderFloat16Int8Features float16Features{
         VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_FLOAT16_INT8_FEATURES};
     VkPhysicalDevice16BitStorageFeatures storage16Features{
         VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_16BIT_STORAGE_FEATURES};
 
     float16Features.pNext = &storage16Features;
-
-    VkPhysicalDeviceFeatures2 features2{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2};
     features2.pNext = &float16Features;
+    getFeatures2(device, &features2);
 
-    vkGetPhysicalDeviceFeatures2(device, &features2);
-
+    fp16ViaKHR_ = true;
     return float16Features.shaderFloat16 == VK_TRUE &&
            storage16Features.storageBuffer16BitAccess == VK_TRUE;
 }
@@ -265,7 +287,8 @@ void VkContext::createDevice() {
     queueInfo.pQueuePriorities = &priority;
 
     std::vector<const char*> deviceExtensions;
-    void* pNext = nullptr;
+    VkPhysicalDeviceFeatures2 features2{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2};
+    void* nextChain = nullptr;
 
     VkPhysicalDeviceShaderFloat16Int8Features float16Features{
         VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_FLOAT16_INT8_FEATURES};
@@ -273,14 +296,32 @@ void VkContext::createDevice() {
         VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_16BIT_STORAGE_FEATURES};
 
     if (supportsFP16_) {
-        deviceExtensions.push_back(VK_KHR_SHADER_FLOAT16_INT8_EXTENSION_NAME);
-        deviceExtensions.push_back(VK_KHR_16BIT_STORAGE_EXTENSION_NAME);
+        // enable features && enable extensions
+        if (fp16ViaKHR_) {
+            deviceExtensions.push_back(VK_KHR_SHADER_FLOAT16_INT8_EXTENSION_NAME);
+            deviceExtensions.push_back(VK_KHR_16BIT_STORAGE_EXTENSION_NAME);
 
-        float16Features.shaderFloat16 = VK_TRUE;
-        storage16Features.storageBuffer16BitAccess = VK_TRUE;
-        
-        float16Features.pNext = &storage16Features;
-        pNext = &float16Features;
+            float16Features.shaderFloat16 = VK_TRUE;
+            float16Features.pNext = &storage16Features;
+
+            storage16Features.storageBuffer16BitAccess = VK_TRUE;
+            storage16Features.pNext = nullptr;
+
+            features2.pNext = &float16Features;
+            nextChain = &features2;
+        // enable features only
+        } else {
+            enabledVulkan12Features_.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES;
+            enabledVulkan12Features_.pNext = &enabledVulkan11Features_;
+            enabledVulkan12Features_.shaderFloat16 = VK_TRUE;
+
+            enabledVulkan11Features_.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_FEATURES;
+            enabledVulkan11Features_.pNext = nullptr;
+            enabledVulkan11Features_.storageBuffer16BitAccess = VK_TRUE;
+
+            features2.pNext = &enabledVulkan12Features_;
+            nextChain = &features2;
+        }
     }
 
     VkDeviceCreateInfo createInfo{VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO};
@@ -288,12 +329,15 @@ void VkContext::createDevice() {
     createInfo.pQueueCreateInfos = &queueInfo;
     createInfo.enabledExtensionCount = static_cast<uint32_t>(deviceExtensions.size());
     createInfo.ppEnabledExtensionNames = deviceExtensions.empty() ? nullptr : deviceExtensions.data();
-    createInfo.pNext = pNext;
+    createInfo.pEnabledFeatures = nullptr;
+    createInfo.pNext = nextChain;
 
     if (vkCreateDevice(physicalDevice_, &createInfo, nullptr, &device_) != VK_SUCCESS) {
         throw std::runtime_error("Failed to create device");
     }
     vkGetDeviceQueue(device_, queueFamilyIndex_.computeFamily, 0, &computeQueue_);
+
+    // printf("Device supporting fp16 %d %d.\n", supportsFP16_, fp16ViaKHR_);
 }
 
 void VkContext::createCommandPool() {

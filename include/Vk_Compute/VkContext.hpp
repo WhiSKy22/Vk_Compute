@@ -44,6 +44,9 @@ private:
     QueueFamilyIndex queueFamilyIndex_{};
     VkQueue computeQueue_{VK_NULL_HANDLE};
     bool supportsFP16_{false};
+    bool fp16ViaKHR_{false};
+    VkPhysicalDeviceVulkan11Features enabledVulkan11Features_{};
+    VkPhysicalDeviceVulkan12Features enabledVulkan12Features_{};
 
 // Command pool
 private:
