@@ -4,6 +4,7 @@
 #include <string>
 #include <vector>
 #include <variant>
+#include "Util.hpp"
 
 namespace vkcompute {
 enum class TensorUsage { Input, Output, Inter, Static };
@@ -18,21 +19,19 @@ struct TensorSpec {
 
 class Tensor {
 public:
-    // 构造Tensor
-    // Set ctx_,spec_
-    // 计算size_(该tensor需要占用的字节数)
-    // 根据size_,spec_.usage分配buffer(统一对host不可见；如果usage是static，则分配uniform的buffer，其他情况下分配storage类型的buffer;如果Tensor的usage是Input,则其也需要成为transfer的dst；如果Tensor的usage是Output,则其也需要成为transfer的src；)
-    Tensor(const VkContext& ctx, TensorSpec spec);
+    Tensor(const VkContext& ctx, TensorSpec spec, Precision precision = Precision::FP32);
     ~Tensor();
     const TensorSpec& spec() const { return spec_; }
-    const VkBuffer buffer() {return buffer_;}
+    const VkBuffer buffer() { return buffer_; }
     size_t size() const { return size_; }
-    // 从cpu的src拷贝数据到buffer，注意需要创建对host可见的stage tensor
+    size_t elementCount() const { return elementCount_; }
+    Precision precision() const { return precision_; }
     void upload(const void* src, size_t bytes);
-    // 将数据从buffer拷贝到cpu上的dst，注意需要创建对host可见的
     void download(void* dst, size_t bytes) const;
 private:
-    size_t computeSize(const TensorSpec& spec) const;
+    size_t computeElementCount(const TensorSpec& spec) const;
+    size_t hostScalarSize() const;
+    size_t storageScalarSize() const;
     VkBufferUsageFlags resolveUsageFlags() const;
     void createDeviceBuffer();
     void createBuffer(VkDeviceSize size,
@@ -47,6 +46,8 @@ private:
 
     const VkContext& ctx_;
     TensorSpec spec_;
+    Precision precision_{Precision::FP32};
+    size_t elementCount_{0};
     size_t size_{0};
     VkBuffer buffer_{VK_NULL_HANDLE};
     VkDeviceMemory memory_{VK_NULL_HANDLE};

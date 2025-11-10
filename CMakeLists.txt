@@ -10,7 +10,7 @@ add_library(Vk_Compute STATIC
     src/VkContext.cpp
     src/Tensor.cpp
     src/ComputeOp.cpp
-    src/Executor.cpp
+    src/Runtime.cpp
 )
 
 target_include_directories(Vk_Compute PUBLIC include)

@@ -3,6 +3,7 @@
 #include <vulkan/vulkan.h>
 #include <vector>
 #include <string>
+#include "Util.hpp"
 
 namespace vkcompute {
 
@@ -14,16 +15,16 @@ struct LocalSize {
 
 struct ComputeOpSpec {
     std::string name;
-    std::string shaderPath;    // SPIR-V file
+    std::string shaderDir;
+    std::string shaderName;
     std::vector<Tensor*> inputs;
     std::vector<Tensor*> outputs;
     LocalSize ls;
 };
 
-
 class ComputeOp {
 public:
-    ComputeOp(const VkContext& ctx, const ComputeOpSpec& spec);
+    ComputeOp(const VkContext& ctx, const ComputeOpSpec& spec, Precision precision);
     ~ComputeOp();
     const ComputeOpSpec& spec() const { return spec_; }
     void record(VkCommandBuffer cmd) const;
@@ -36,6 +37,7 @@ private:
 
     const VkContext& ctx_;
     ComputeOpSpec spec_;
+    Precision precision_{Precision::FP32};
     VkShaderModule shaderModule_{VK_NULL_HANDLE};
     VkDescriptorSetLayout descriptorSetLayout_{VK_NULL_HANDLE};
     VkPipelineLayout pipelineLayout_{VK_NULL_HANDLE};

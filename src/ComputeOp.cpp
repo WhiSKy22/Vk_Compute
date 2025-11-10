@@ -22,10 +22,15 @@ VkDescriptorType tensorDescriptorType(const Tensor& tensor) {
         : VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
 }
 
+std::string resolveShaderPath(const ComputeOpSpec& spec, Precision precision) {
+    std::string suffix = precision == Precision::FP16 ? "_fp16.spv" : "_fp32.spv";
+    return spec.shaderDir + "/" + spec.shaderName + suffix;
 }
 
-ComputeOp::ComputeOp(const VkContext& ctx, const ComputeOpSpec& spec)
-    : ctx_(ctx), spec_(spec) {
+}
+
+ComputeOp::ComputeOp(const VkContext& ctx, const ComputeOpSpec& spec, Precision precision)
+    : ctx_(ctx), spec_(spec), precision_(precision) {
     createShaderModule();
     createPipelineLayout();
     createPipeline();
@@ -40,9 +45,8 @@ ComputeOp::~ComputeOp() {
     if (shaderModule_) vkDestroyShaderModule(ctx_.device(), shaderModule_, nullptr);
 }
 
-// Set shaderModule_
 void ComputeOp::createShaderModule() {
-    auto code = loadFile(spec_.shaderPath);
+    auto code = loadFile(resolveShaderPath(spec_, precision_));
     VkShaderModuleCreateInfo info{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
     info.codeSize = code.size();
     info.pCode = reinterpret_cast<const uint32_t*>(code.data());
@@ -84,7 +88,6 @@ void ComputeOp::createPipelineLayout() {
     }
 }
 
-// Create pipeline according to shaderModule and pipelineLayout
 void ComputeOp::createPipeline() {
     VkPipelineShaderStageCreateInfo stage{VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO};
     stage.stage = VK_SHADER_STAGE_COMPUTE_BIT;
@@ -132,7 +135,6 @@ void ComputeOp::updateDescriptorSet() {
 
     vkUpdateDescriptorSets(ctx_.device(), static_cast<uint32_t>(writes.size()), writes.data(), 0, nullptr);
 }
-
 
 void ComputeOp::record(VkCommandBuffer cmd) const {
     auto ls = spec_.ls;
