@@ -58,10 +58,12 @@ void VkContext::createInstance() {
     };
 
     bool portabilityEnabled = false;
+#ifdef __APPLE__
     if (hasGlobalExt(VK_KHR_PORTABILITY_ENUMERATION_EXTENSION_NAME)) {
         requiredExtensions_.push_back(VK_KHR_PORTABILITY_ENUMERATION_EXTENSION_NAME);
         portabilityEnabled = true;
     }
+#endif
 
     bool debugUtilsEnabled = false;
     if (hasGlobalExt(VK_EXT_DEBUG_UTILS_EXTENSION_NAME)) {
@@ -88,7 +90,7 @@ void VkContext::createInstance() {
         if (vkEnumerateInstanceVersion) {
             vkEnumerateInstanceVersion(&maxApiVersion);
         }
-        printApiVersion(maxApiVersion);
+        // printApiVersion(maxApiVersion);
     }
 
     VkApplicationInfo appInfo{
