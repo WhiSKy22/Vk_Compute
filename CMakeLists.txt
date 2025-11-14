@@ -16,6 +16,11 @@ add_library(Vk_Compute STATIC ${SRC_FILES})
 
 target_include_directories(Vk_Compute PUBLIC include)
 
+if(DEFINED ENV{VULKAN_SDK})
+    message(STATUS "Using VULKAN_SDK include: $ENV{VULKAN_SDK}/include")
+    target_include_directories(Vk_Compute PUBLIC $ENV{VULKAN_SDK}/include)
+endif()
+
 if(ANDROID)
     target_link_libraries(Vk_Compute PUBLIC ${VULKAN_LIB})
 else()

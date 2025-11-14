@@ -1,9 +1,9 @@
 import os
 import subprocess
 
-SHADER_DIR = "/Users/whisky/Development/Vulkan_from_scratch/VK_Demo/shaders/glsl"
-OUT_DIR = "/Users/whisky/Development/Vulkan_from_scratch/VK_Demo/shaders/spv"
-SHADER_EXTS = (".vert", ".frag", ".comp")  # 可根据需要添加扩展名
+SHADER_DIR = "./VK_Demo/shaders/glsl"
+OUT_DIR = "./VK_Demo/shaders/spv"
+SHADER_EXTS = (".vert", ".frag", ".comp")
 
 os.makedirs(OUT_DIR, exist_ok=True)
 
