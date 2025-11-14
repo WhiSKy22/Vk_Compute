@@ -80,9 +80,20 @@ void ComputeOp::createPipelineLayout() {
     if (vkCreateDescriptorSetLayout(ctx_.device(), &layoutInfo, nullptr, &descriptorSetLayout_) != VK_SUCCESS) {
         throw std::runtime_error("Failed descriptor layout");
     }
+    
+    VkPushConstantRange pushConstantRange{};
     VkPipelineLayoutCreateInfo pipelineInfo{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
     pipelineInfo.setLayoutCount = 1;
     pipelineInfo.pSetLayouts = &descriptorSetLayout_;
+    
+    if (!spec_.pushConstants.empty()) {
+        pushConstantRange.stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
+        pushConstantRange.offset = 0;
+        pushConstantRange.size = static_cast<uint32_t>(spec_.pushConstants.size());
+        pipelineInfo.pushConstantRangeCount = 1;
+        pipelineInfo.pPushConstantRanges = &pushConstantRange;
+    }
+    
     if (vkCreatePipelineLayout(ctx_.device(), &pipelineInfo, nullptr, &pipelineLayout_) != VK_SUCCESS) {
         throw std::runtime_error("Failed pipeline layout");
     }
@@ -140,5 +151,12 @@ void ComputeOp::record(VkCommandBuffer cmd) const {
     auto ls = spec_.ls;
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pipeline_);
     vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pipelineLayout_, 0, 1, &descriptorSet_, 0, nullptr);
+    
+    if (!spec_.pushConstants.empty()) {
+        vkCmdPushConstants(cmd, pipelineLayout_, VK_SHADER_STAGE_COMPUTE_BIT, 
+                          0, static_cast<uint32_t>(spec_.pushConstants.size()), 
+                          spec_.pushConstants.data());
+    }
+    
     vkCmdDispatch(cmd, ls.x, ls.y, ls.z);
 }

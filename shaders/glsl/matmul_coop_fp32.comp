@@ -1,0 +1,63 @@
+#version 450
+#extension GL_KHR_cooperative_matrix : require
+#extension GL_KHR_memory_scope_semantics : require
+
+layout(local_size_x = 32, local_size_y = 1, local_size_z = 1) in;
+
+layout(binding = 0) readonly buffer MatrixA {
+    float A[];
+};
+
+layout(binding = 1) readonly buffer MatrixB {
+    float B[];
+};
+
+layout(binding = 2) writeonly buffer MatrixC {
+    float C[];
+};
+
+layout(push_constant) uniform PushConstants {
+    uint M;
+    uint N;
+    uint K;
+} pc;
+
+const uint TILE_M = 16;
+const uint TILE_N = 16;
+const uint TILE_K = 16;
+
+void main() {
+    uint wgRow = gl_WorkGroupID.y;
+    uint wgCol = gl_WorkGroupID.x;
+    
+    // Check bounds
+    if (wgRow * TILE_M >= pc.M || wgCol * TILE_N >= pc.N) {
+        return;
+    }
+    
+    coopmat<float, gl_ScopeSubgroup, TILE_M, TILE_K, gl_MatrixUseA> matA;
+    coopmat<float, gl_ScopeSubgroup, TILE_K, TILE_N, gl_MatrixUseB> matB;
+    coopmat<float, gl_ScopeSubgroup, TILE_M, TILE_N, gl_MatrixUseAccumulator> matC;
+    
+    // Initialize accumulator to zero
+    matC = coopmat<float, gl_ScopeSubgroup, TILE_M, TILE_N, gl_MatrixUseAccumulator>(0.0);
+    
+    // Tile across K dimension
+    for (uint t = 0; t < (pc.K + TILE_K - 1) / TILE_K; ++t) {
+        uint kStart = t * TILE_K;
+        
+        // Load tile from A: [wgRow*TILE_M : wgRow*TILE_M+TILE_M, kStart : kStart+TILE_K]
+        // stride = pc.K (number of columns in A)
+        coopMatLoad(matA, A, wgRow * TILE_M * pc.K + kStart, pc.K, gl_CooperativeMatrixLayoutRowMajor);
+
+        // Load tile from B: [kStart : kStart+TILE_K, wgCol*TILE_N : wgCol*TILE_N+TILE_N]
+        // stride = pc.N (number of columns in B)
+        coopMatLoad(matB, B, kStart * pc.N + wgCol * TILE_N, pc.N, gl_CooperativeMatrixLayoutRowMajor);
+
+        // Accumulate: C += A * B
+        matC = coopMatMulAdd(matA, matB, matC);
+    }
+    
+    // Store result tile
+    coopMatStore(matC, C, wgRow * TILE_M * pc.N + wgCol * TILE_N, pc.N, gl_CooperativeMatrixLayoutRowMajor);
+}

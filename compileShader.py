@@ -1,8 +1,8 @@
 import os
 import subprocess
 
-SHADER_DIR = "./VK_Demo/shaders/glsl"
-OUT_DIR = "./VK_Demo/shaders/spv"
+SHADER_DIR = "./shaders/glsl"
+OUT_DIR = "./shaders/spv"
 SHADER_EXTS = (".vert", ".frag", ".comp")
 
 os.makedirs(OUT_DIR, exist_ok=True)

@@ -27,6 +27,8 @@ else()
     target_link_libraries(Vk_Compute PUBLIC Vulkan::Vulkan)
 endif()
 
-add_executable(demo main.cpp)
+add_executable(Simple demo/Simple.cpp)
+target_link_libraries(Simple PRIVATE Vk_Compute)
 
-target_link_libraries(demo PRIVATE Vk_Compute)
+add_executable(Matmul demo/Matmul.cpp)
+target_link_libraries(Matmul PRIVATE Vk_Compute)

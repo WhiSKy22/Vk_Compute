@@ -20,6 +20,7 @@ struct ComputeOpSpec {
     std::vector<Tensor*> inputs;
     std::vector<Tensor*> outputs;
     LocalSize ls;
+    std::vector<uint8_t> pushConstants;
 };
 
 class ComputeOp {

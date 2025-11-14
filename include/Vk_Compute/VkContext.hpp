@@ -21,6 +21,7 @@ public:
     VkCommandPool commandPool() const { return commandPool_; }
     VkDescriptorPool descriptorPool() const { return descriptorPool_; }
     bool supportsFP16() const { return supportsFP16_; }
+    bool supportsCoopMat() const { return supportsCoopMat_; }
 
 // Instance related
 private:
@@ -40,14 +41,17 @@ private:
     void pickPhysicalDevice();
     void createDevice();
     bool checkFP16Support(VkPhysicalDevice device);
+    bool checkCoopMatSupport(VkPhysicalDevice device);
     VkPhysicalDevice physicalDevice_{VK_NULL_HANDLE};
     VkDevice device_{VK_NULL_HANDLE};
     QueueFamilyIndex queueFamilyIndex_{};
     VkQueue computeQueue_{VK_NULL_HANDLE};
     bool supportsFP16_{false};
     bool fp16ViaKHR_{false};
+    bool supportsCoopMat_{false};
     VkPhysicalDeviceVulkan11Features enabledVulkan11Features_{};
     VkPhysicalDeviceVulkan12Features enabledVulkan12Features_{};
+    VkPhysicalDeviceCooperativeMatrixFeaturesKHR enabledCoopMatFeatures_{};
 
 // Command pool
 private:

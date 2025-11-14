@@ -20,6 +20,7 @@ VKAPI_ATTR VkBool32 VKAPI_CALL DebugCallback(
 
 VkContext::VkContext(bool enabelValidation) {
     enabledVulkan12Features_.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES;
+    enabledCoopMatFeatures_.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_COOPERATIVE_MATRIX_FEATURES_KHR;
     validationEnabled_ = enabelValidation && checkValidationLayerSupport();
     createInstance();
 
@@ -281,6 +282,55 @@ bool VkContext::checkFP16Support(VkPhysicalDevice device) {
            storage16Features.storageBuffer16BitAccess == VK_TRUE;
 }
 
+bool VkContext::checkCoopMatSupport(VkPhysicalDevice device) {
+    supportsCoopMat_ = false;
+    enabledCoopMatFeatures_ = {};
+    enabledCoopMatFeatures_.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_COOPERATIVE_MATRIX_FEATURES_KHR;
+
+    // Check for required extension
+    uint32_t extCount = 0;
+    vkEnumerateDeviceExtensionProperties(device, nullptr, &extCount, nullptr);
+    std::vector<VkExtensionProperties> availableExts(extCount);
+    vkEnumerateDeviceExtensionProperties(device, nullptr, &extCount, availableExts.data());
+
+    auto hasExt = [&](const char* name) {
+        return std::any_of(availableExts.begin(), availableExts.end(),
+                           [&](const VkExtensionProperties& ext) {
+                               return std::strcmp(ext.extensionName, name) == 0;
+                           });
+    };
+
+    if (!hasExt(VK_KHR_COOPERATIVE_MATRIX_EXTENSION_NAME)) {
+        return false;
+    }
+
+    // Check feature support
+    PFN_vkGetPhysicalDeviceFeatures2 getFeatures2 =
+        reinterpret_cast<PFN_vkGetPhysicalDeviceFeatures2>(
+            vkGetInstanceProcAddr(instance_, "vkGetPhysicalDeviceFeatures2"));
+    if (!getFeatures2) {
+        getFeatures2 = reinterpret_cast<PFN_vkGetPhysicalDeviceFeatures2>(
+            vkGetInstanceProcAddr(instance_, "vkGetPhysicalDeviceFeatures2KHR"));
+    }
+    if (!getFeatures2) {
+        return false;
+    }
+
+    VkPhysicalDeviceFeatures2 features2{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2};
+    VkPhysicalDeviceCooperativeMatrixFeaturesKHR coopMatFeatures{
+        VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_COOPERATIVE_MATRIX_FEATURES_KHR};
+    features2.pNext = &coopMatFeatures;
+    
+    getFeatures2(device, &features2);
+
+    supportsCoopMat_ = (coopMatFeatures.cooperativeMatrix == VK_TRUE);
+    if (supportsCoopMat_) {
+        enabledCoopMatFeatures_.cooperativeMatrix = VK_TRUE;
+    }
+
+    return supportsCoopMat_;
+}
+
 void VkContext::pickPhysicalDevice() {
     uint32_t count = 0;
     vkEnumeratePhysicalDevices(instance_, &count, nullptr);
@@ -292,6 +342,7 @@ void VkContext::pickPhysicalDevice() {
         if (queueFamilyIndex_.isComplete()) {
             physicalDevice_ = dev;
             supportsFP16_ = checkFP16Support(dev);
+            supportsCoopMat_ = checkCoopMatSupport(dev);
             return;
         }
     }
@@ -314,8 +365,9 @@ void VkContext::createDevice() {
     VkPhysicalDevice16BitStorageFeatures storage16Features{
         VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_16BIT_STORAGE_FEATURES};
 
+    void* lastInChain = nullptr;
+
     if (supportsFP16_) {
-        // enable features && enable extensions
         if (fp16ViaKHR_) {
             deviceExtensions.push_back(VK_KHR_SHADER_FLOAT16_INT8_EXTENSION_NAME);
             deviceExtensions.push_back(VK_KHR_16BIT_STORAGE_EXTENSION_NAME);
@@ -326,9 +378,7 @@ void VkContext::createDevice() {
             storage16Features.storageBuffer16BitAccess = VK_TRUE;
             storage16Features.pNext = nullptr;
 
-            features2.pNext = &float16Features;
-            nextChain = &features2;
-        // enable features only
+            lastInChain = &float16Features;
         } else {
             enabledVulkan12Features_.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES;
             enabledVulkan12Features_.pNext = &enabledVulkan11Features_;
@@ -338,9 +388,29 @@ void VkContext::createDevice() {
             enabledVulkan11Features_.pNext = nullptr;
             enabledVulkan11Features_.storageBuffer16BitAccess = VK_TRUE;
 
-            features2.pNext = &enabledVulkan12Features_;
-            nextChain = &features2;
+            lastInChain = &enabledVulkan12Features_;
         }
+    }
+
+    if (supportsCoopMat_) {
+        deviceExtensions.push_back(VK_KHR_COOPERATIVE_MATRIX_EXTENSION_NAME);
+        
+        if (lastInChain) {
+            if (fp16ViaKHR_) {
+                storage16Features.pNext = &enabledCoopMatFeatures_;
+            } else {
+                enabledVulkan11Features_.pNext = &enabledCoopMatFeatures_;
+            }
+            enabledCoopMatFeatures_.pNext = nullptr;
+        } else {
+            lastInChain = &enabledCoopMatFeatures_;
+            enabledCoopMatFeatures_.pNext = nullptr;
+        }
+    }
+
+    if (lastInChain) {
+        features2.pNext = lastInChain;
+        nextChain = &features2;
     }
 
     VkDeviceCreateInfo createInfo{VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO};
