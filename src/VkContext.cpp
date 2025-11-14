@@ -78,6 +78,19 @@ void VkContext::createInstance() {
         enabledLayers_.push_back("VK_LAYER_KHRONOS_validation");
     }
 
+    // Query maxApiVersion
+    uint32_t maxApiVersion = VK_API_VERSION_1_0;
+    {
+        PFN_vkEnumerateInstanceVersion vkEnumerateInstanceVersion = 
+            reinterpret_cast<PFN_vkEnumerateInstanceVersion>(
+                vkGetInstanceProcAddr(nullptr, "vkEnumerateInstanceVersion"));
+        
+        if (vkEnumerateInstanceVersion) {
+            vkEnumerateInstanceVersion(&maxApiVersion);
+        }
+        printApiVersion(maxApiVersion);
+    }
+
     VkApplicationInfo appInfo{
         VK_STRUCTURE_TYPE_APPLICATION_INFO,
         nullptr,
@@ -85,7 +98,7 @@ void VkContext::createInstance() {
         VK_MAKE_VERSION(1, 0, 0),
         "No Engine",
         VK_MAKE_VERSION(1, 0, 0),
-        VK_API_VERSION_1_2};
+        maxApiVersion};
 
     VkInstanceCreateInfo createInfo{VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO};
     createInfo.pApplicationInfo = &appInfo;
@@ -215,7 +228,11 @@ bool VkContext::checkFP16Support(VkPhysicalDevice device) {
     if (!getFeatures2) {
         getFeatures2 = reinterpret_cast<PFN_vkGetPhysicalDeviceFeatures2>(vkGetInstanceProcAddr(instance_, "vkGetPhysicalDeviceFeatures2KHR"));
     }
-    if (!getFeatures2) return false;
+    if (!getFeatures2) {
+        printf("Failed to get PFN for vkGetPhysicalDeviceFeatures2.\n");
+        return false;
+    }
+
 
     VkPhysicalDeviceFeatures2 features2{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2};
     enabledVulkan12Features_.pNext = &enabledVulkan11Features_;

@@ -50,7 +50,6 @@ int main() {
     runtime.enqueue(mul);
     runtime.endRecord();
 
-    // TODO: 写一个能体现循环推理的例子
     std::vector<float> dataA(arrayLen, 1.f);
     std::vector<float> dataB(arrayLen, 2.f);
     std::vector<float> dataC(arrayLen, 3.f);

@@ -22,4 +22,5 @@ for root, _, files in os.walk(SHADER_DIR):
                 print(f"Compiled {shader_path} -> {out_path}")
             else:
                 print(f"Failed to compile {shader_path}")
-                print(result.stderr)
+                print("stdout:", result.stdout)
+                print("stderr:", result.stderr)

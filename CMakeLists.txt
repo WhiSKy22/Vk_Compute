@@ -10,12 +10,9 @@ else()
     find_package(Vulkan REQUIRED)
 endif()
 
-add_library(Vk_Compute STATIC
-    src/VkContext.cpp
-    src/Tensor.cpp
-    src/ComputeOp.cpp
-    src/Runtime.cpp
-)
+file(GLOB SRC_FILES src/*.cpp)
+
+add_library(Vk_Compute STATIC ${SRC_FILES})
 
 target_include_directories(Vk_Compute PUBLIC include)
 
