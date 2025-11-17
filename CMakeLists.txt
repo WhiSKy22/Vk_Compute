@@ -30,5 +30,5 @@ endif()
 add_executable(Simple demo/Simple.cpp)
 target_link_libraries(Simple PRIVATE Vk_Compute)
 
-add_executable(Matmul demo/Matmul.cpp)
-target_link_libraries(Matmul PRIVATE Vk_Compute)
+add_executable(MatMul demo/MatMul.cpp)
+target_link_libraries(MatMul PRIVATE Vk_Compute)

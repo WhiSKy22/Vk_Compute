@@ -48,7 +48,12 @@ private:
     VkQueue computeQueue_{VK_NULL_HANDLE};
     bool supportsFP16_{false};
     bool fp16ViaKHR_{false};
+
+    // CoopMat
     bool supportsCoopMat_{false};
+    std::vector<std::vector<uint32_t>> fp32CoopMatShape_;
+    std::vector<std::vector<uint32_t>> fp16CoopMatShape_;
+
     VkPhysicalDeviceVulkan11Features enabledVulkan11Features_{};
     VkPhysicalDeviceVulkan12Features enabledVulkan12Features_{};
     VkPhysicalDeviceCooperativeMatrixFeaturesKHR enabledCoopMatFeatures_{};

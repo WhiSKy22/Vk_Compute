@@ -1,6 +1,7 @@
 #include "Vk_Compute/VkContext.hpp"
 #include <stdexcept>
 #include <vector>
+#include <array>
 #include <cstring>
 #include <algorithm>
 
@@ -326,9 +327,66 @@ bool VkContext::checkCoopMatSupport(VkPhysicalDevice device) {
     supportsCoopMat_ = (coopMatFeatures.cooperativeMatrix == VK_TRUE);
     if (supportsCoopMat_) {
         enabledCoopMatFeatures_.cooperativeMatrix = VK_TRUE;
+    } else {
+        return false;
     }
 
-    return supportsCoopMat_;
+    auto fpGetCoopMat = reinterpret_cast<PFN_vkGetPhysicalDeviceCooperativeMatrixPropertiesKHR>(
+            vkGetInstanceProcAddr(instance_, "vkGetPhysicalDeviceCooperativeMatrixPropertiesKHR"));
+
+    uint32_t propCount = 0;
+    if (fpGetCoopMat(device, &propCount, nullptr) != VK_SUCCESS || propCount == 0) {
+        return false;
+    }
+
+    std::vector<VkCooperativeMatrixPropertiesKHR> props(propCount);
+    for (auto& p : props) {
+        p.sType = VK_STRUCTURE_TYPE_COOPERATIVE_MATRIX_PROPERTIES_KHR;
+        p.pNext = nullptr;
+    }
+
+    if (fpGetCoopMat(device, &propCount, props.data()) != VK_SUCCESS) {
+        return false;
+    }
+
+    for (const auto & p : props) {
+        if (p.AType == VK_COMPONENT_TYPE_FLOAT16_KHR &&
+            p.BType == VK_COMPONENT_TYPE_FLOAT16_KHR &&
+            p.CType == VK_COMPONENT_TYPE_FLOAT16_KHR &&
+            p.ResultType == VK_COMPONENT_TYPE_FLOAT16_KHR &&
+            p.saturatingAccumulation == VK_FALSE &&
+            p.scope == VK_SCOPE_SUBGROUP_KHR) {
+            fp16CoopMatShape_.push_back({p.MSize, p.NSize, p.KSize});
+        }
+        if (p.AType == VK_COMPONENT_TYPE_FLOAT32_KHR &&
+            p.BType == VK_COMPONENT_TYPE_FLOAT32_KHR &&
+            p.CType == VK_COMPONENT_TYPE_FLOAT32_KHR &&
+            p.ResultType == VK_COMPONENT_TYPE_FLOAT32_KHR &&
+            p.saturatingAccumulation == VK_FALSE &&
+            p.scope == VK_SCOPE_SUBGROUP_KHR) {
+            fp32CoopMatShape_.push_back({p.MSize, p.NSize, p.KSize});
+        }
+    }
+
+    // if (!fp16CoopMatShape_.empty()) {
+    //     printf("FP16 cooperative matrix shapes found (%zu):\n", fp16CoopMatShape_.size());
+    //     for (const auto &s : fp16CoopMatShape_) {
+    //         printf("  M=%u N=%u K=%u\n", s[0], s[1], s[2]);
+    //     }
+    // } else {
+    //     printf("No FP16 cooperative matrix shapes found.\n");
+    // }
+
+    // if (!fp32CoopMatShape_.empty()) {
+    //     printf("FP32 cooperative matrix shapes found (%zu):\n", fp32CoopMatShape_.size());
+    //     for (const auto &s : fp32CoopMatShape_) {
+    //         printf("  M=%u N=%u K=%u\n", s[0], s[1], s[2]);
+    //     }
+    // } else {
+    //     printf("No FP32 cooperative matrix shapes found.\n");
+    // }
+
+    return true;
 }
 
 void VkContext::pickPhysicalDevice() {
