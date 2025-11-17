@@ -7,61 +7,53 @@ using namespace vkcompute;
 
 int main() {
     VkContext ctx(true);
-
     Runtime runtime(ctx);
-    runtime.setPrecision(Precision::FP16); // switch to Precision::FP16 to enable fp16 path
+    runtime.setPrecision(Precision::FP32);
 
-    uint32_t arrayLen = 64;
+    uint32_t arrayLen = 128;
+    uint32_t localSize = 64; // 动态设定 local_size
 
     TensorSpec specA{"A", TensorScalarType::Float32, {arrayLen}, TensorUsage::Input};
     TensorSpec specB{"B", TensorScalarType::Float32, {arrayLen}, TensorUsage::Input};
-    TensorSpec specC{"C", TensorScalarType::Float32, {arrayLen}, TensorUsage::Input};
-    TensorSpec specD{"D", TensorScalarType::Float32, {arrayLen}, TensorUsage::Inter};
-    TensorSpec specE{"E", TensorScalarType::Float32, {arrayLen}, TensorUsage::Output};
+    TensorSpec specC{"C", TensorScalarType::Float32, {arrayLen}, TensorUsage::Output};
 
     Tensor* A = runtime.createTensor(specA);
     Tensor* B = runtime.createTensor(specB);
     Tensor* C = runtime.createTensor(specC);
-    Tensor* D = runtime.createTensor(specD);
-    Tensor* E = runtime.createTensor(specE);
 
+    // 设置动态 local_size
     ComputeOpSpec addSpec{
         "add",
         "shaders/spv",
         "add",
         {A, B},
-        {D},
-        {1, 1, 1}
-    };
-    ComputeOpSpec mulSpec{
-        "mul",
-        "shaders/spv",
-        "mul",
-        {C, D},
-        {E},
-        {1, 1, 1}
+        {C},
+        {arrayLen / localSize, 1, 1},  // groupCount 需要根据 local_size 调整
+        {},                              // pushConstants
+        {localSize, 1, 1}               // 新增：动态 localSize
     };
 
     ComputeOp* add = runtime.createOp(addSpec);
-    ComputeOp* mul = runtime.createOp(mulSpec);
 
     runtime.beginRecord();
     runtime.enqueue(add);
-    runtime.enqueue(mul);
     runtime.endRecord();
 
     std::vector<float> dataA(arrayLen, 1.f);
     std::vector<float> dataB(arrayLen, 2.f);
-    std::vector<float> dataC(arrayLen, 3.f);
     runtime.loadInput(*A, dataA.data(), sizeof(float) * arrayLen);
     runtime.loadInput(*B, dataB.data(), sizeof(float) * arrayLen);
-    runtime.loadInput(*C, dataC.data(), sizeof(float) * arrayLen);
 
     runtime.inference();
 
     std::vector<float> out(arrayLen);
-    runtime.loadOutput(*E, out.data(), sizeof(float) * arrayLen);
-    for (auto v : out) std::cout << v << " ";
-    std::cout << "\n";
+    runtime.loadOutput(*C, out.data(), sizeof(float) * arrayLen);
+    
+    std::cout << "Result: ";
+    for (size_t i = 0; i < std::min(size_t(10), out.size()); ++i) {
+        std::cout << out[i] << " ";
+    }
+    std::cout << "...\n";
+    
     return 0;
 }

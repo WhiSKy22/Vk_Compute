@@ -99,11 +99,66 @@ void ComputeOp::createPipelineLayout() {
     }
 }
 
+VkSpecializationInfo ComputeOp::createSpecializationInfo() {
+    VkSpecializationInfo specInfo{};
+    
+    // 检查是否需要设置 local_size
+    if (spec_.localSize.x == 0 && spec_.localSize.y == 0 && spec_.localSize.z == 0) {
+        return specInfo; // 返回空的 specialization info，使用 shader 默认值
+    }
+    
+    // 准备 specialization 数据
+    // 约定：constant_id 0 = local_size_x, 1 = local_size_y, 2 = local_size_z
+    specializationData_.clear();
+    specializationEntries_.clear();
+    
+    if (spec_.localSize.x > 0) {
+        specializationData_.push_back(spec_.localSize.x);
+        specializationEntries_.push_back({
+            0,  // constantID
+            static_cast<uint32_t>((specializationData_.size() - 1) * sizeof(uint32_t)),  // offset
+            sizeof(uint32_t)  // size
+        });
+    }
+    
+    if (spec_.localSize.y > 0) {
+        specializationData_.push_back(spec_.localSize.y);
+        specializationEntries_.push_back({
+            1,
+            static_cast<uint32_t>((specializationData_.size() - 1) * sizeof(uint32_t)),
+            sizeof(uint32_t)
+        });
+    }
+    
+    if (spec_.localSize.z > 0) {
+        specializationData_.push_back(spec_.localSize.z);
+        specializationEntries_.push_back({
+            2,
+            static_cast<uint32_t>((specializationData_.size() - 1) * sizeof(uint32_t)),
+            sizeof(uint32_t)
+        });
+    }
+    
+    specInfo.mapEntryCount = static_cast<uint32_t>(specializationEntries_.size());
+    specInfo.pMapEntries = specializationEntries_.data();
+    specInfo.dataSize = specializationData_.size() * sizeof(uint32_t);
+    specInfo.pData = specializationData_.data();
+    
+    return specInfo;
+}
+
 void ComputeOp::createPipeline() {
+    VkSpecializationInfo specInfo = createSpecializationInfo();
+    
     VkPipelineShaderStageCreateInfo stage{VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO};
     stage.stage = VK_SHADER_STAGE_COMPUTE_BIT;
     stage.module = shaderModule_;
     stage.pName = "main";
+    
+    // 如果有 specialization data，则设置
+    if (specInfo.mapEntryCount > 0) {
+        stage.pSpecializationInfo = &specInfo;
+    }
 
     VkComputePipelineCreateInfo info{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
     info.stage = stage;

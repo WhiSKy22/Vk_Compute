@@ -21,6 +21,7 @@ struct ComputeOpSpec {
     std::vector<Tensor*> outputs;
     Shape3D groupCount;
     std::vector<uint8_t> pushConstants;
+    Shape3D localSize{0, 0, 0};
 };
 
 class ComputeOp {
@@ -44,5 +45,8 @@ private:
     VkPipelineLayout pipelineLayout_{VK_NULL_HANDLE};
     VkPipeline pipeline_{VK_NULL_HANDLE};
     VkDescriptorSet descriptorSet_{VK_NULL_HANDLE};
+    VkSpecializationInfo createSpecializationInfo();
+    std::vector<uint32_t> specializationData_;
+    std::vector<VkSpecializationMapEntry> specializationEntries_;
 };
 } // namespace vkcompute
