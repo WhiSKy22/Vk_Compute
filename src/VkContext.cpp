@@ -399,6 +399,7 @@ void VkContext::pickPhysicalDevice() {
         findQueueFamily(dev);
         if (queueFamilyIndex_.isComplete()) {
             physicalDevice_ = dev;
+            querySubgroupProperties(dev);
             supportsFP16_ = checkFP16Support(dev);
             supportsCoopMat_ = checkCoopMatSupport(dev);
             return;
@@ -511,4 +512,37 @@ void VkContext::createDescriptorPool() {
     if (vkCreateDescriptorPool(device_, &info, nullptr, &descriptorPool_) != VK_SUCCESS) {
         throw std::runtime_error("Failed descriptor pool");
     }
+}
+
+void VkContext::querySubgroupProperties(VkPhysicalDevice device) {
+    subgroupPropsQueried_ = false;
+    PFN_vkGetPhysicalDeviceProperties2 getProps2 =
+        reinterpret_cast<PFN_vkGetPhysicalDeviceProperties2>(
+            vkGetInstanceProcAddr(instance_, "vkGetPhysicalDeviceProperties2"));
+    if (!getProps2) {
+        getProps2 = reinterpret_cast<PFN_vkGetPhysicalDeviceProperties2>(
+            vkGetInstanceProcAddr(instance_, "vkGetPhysicalDeviceProperties2KHR"));
+    }
+    if (!getProps2) {
+        // unable to query extended properties; leave defaults
+        return;
+    }
+
+    // initialize subgroupProperties_ sType
+    subgroupProperties_ = {};
+    subgroupProperties_.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_PROPERTIES;
+
+    VkPhysicalDeviceProperties2 props2{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2};
+    props2.pNext = &subgroupProperties_;
+
+    getProps2(device, &props2);
+    subgroupPropsQueried_ = true;
+
+    // printf("Subgroup size is %d.\n", subgroupProperties_.subgroupSize);
+}
+
+uint32_t VkContext::getSubgroupSize() const {
+    if (!subgroupPropsQueried_) return 0;
+    if ((subgroupProperties_.supportedStages & VK_SHADER_STAGE_COMPUTE_BIT) == 0) return 0;
+    return subgroupProperties_.subgroupSize;
 }

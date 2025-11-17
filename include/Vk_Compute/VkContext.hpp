@@ -22,6 +22,7 @@ public:
     VkDescriptorPool descriptorPool() const { return descriptorPool_; }
     bool supportsFP16() const { return supportsFP16_; }
     bool supportsCoopMat() const { return supportsCoopMat_; }
+    uint32_t getSubgroupSize() const;
 
 // Instance related
 private:
@@ -46,17 +47,26 @@ private:
     VkDevice device_{VK_NULL_HANDLE};
     QueueFamilyIndex queueFamilyIndex_{};
     VkQueue computeQueue_{VK_NULL_HANDLE};
+
+// FP16
+private:
     bool supportsFP16_{false};
     bool fp16ViaKHR_{false};
+    VkPhysicalDeviceVulkan11Features enabledVulkan11Features_{};
+    VkPhysicalDeviceVulkan12Features enabledVulkan12Features_{};
+    VkPhysicalDeviceCooperativeMatrixFeaturesKHR enabledCoopMatFeatures_{};
 
-    // CoopMat
+// CoopMat
+private:
     bool supportsCoopMat_{false};
     std::vector<std::vector<uint32_t>> fp32CoopMatShape_;
     std::vector<std::vector<uint32_t>> fp16CoopMatShape_;
 
-    VkPhysicalDeviceVulkan11Features enabledVulkan11Features_{};
-    VkPhysicalDeviceVulkan12Features enabledVulkan12Features_{};
-    VkPhysicalDeviceCooperativeMatrixFeaturesKHR enabledCoopMatFeatures_{};
+// Subgroup
+private:
+    bool subgroupPropsQueried_{false};
+    void querySubgroupProperties(VkPhysicalDevice device);
+    VkPhysicalDeviceSubgroupProperties subgroupProperties_{};
 
 // Command pool
 private:
