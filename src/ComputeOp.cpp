@@ -148,7 +148,7 @@ void ComputeOp::updateDescriptorSet() {
 }
 
 void ComputeOp::record(VkCommandBuffer cmd) const {
-    auto ls = spec_.ls;
+    auto groupCount = spec_.groupCount;
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pipeline_);
     vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pipelineLayout_, 0, 1, &descriptorSet_, 0, nullptr);
     
@@ -158,5 +158,5 @@ void ComputeOp::record(VkCommandBuffer cmd) const {
                           spec_.pushConstants.data());
     }
     
-    vkCmdDispatch(cmd, ls.x, ls.y, ls.z);
+    vkCmdDispatch(cmd, groupCount.x, groupCount.y, groupCount.z);
 }

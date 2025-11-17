@@ -7,7 +7,7 @@
 
 namespace vkcompute {
 
-struct LocalSize {
+struct Shape3D {
     uint32_t x;
     uint32_t y;
     uint32_t z;
@@ -19,7 +19,7 @@ struct ComputeOpSpec {
     std::string shaderName;
     std::vector<Tensor*> inputs;
     std::vector<Tensor*> outputs;
-    LocalSize ls;
+    Shape3D groupCount;
     std::vector<uint8_t> pushConstants;
 };
 
