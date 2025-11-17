@@ -2,7 +2,7 @@
 #extension GL_KHR_cooperative_matrix : require
 #extension GL_KHR_memory_scope_semantics : require
 
-layout(local_size_x = 32, local_size_y = 1, local_size_z = 1) in;
+layout(local_size_x_id = 0, local_size_y_id = 1, local_size_z_id = 2) in;
 
 layout(binding = 0) readonly buffer MatrixA {
     float A[];
@@ -22,9 +22,9 @@ layout(push_constant) uniform PushConstants {
     uint K;
 } pc;
 
-const uint TILE_M = 16;
-const uint TILE_N = 16;
-const uint TILE_K = 16;
+const uint TILE_M = 64;
+const uint TILE_N = 64;
+const uint TILE_K = 8;
 
 void main() {
     uint wgRow = gl_WorkGroupID.y;

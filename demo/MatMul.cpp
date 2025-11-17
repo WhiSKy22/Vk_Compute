@@ -15,7 +15,7 @@ struct MatMulDims {
 
 void runMatMulTest(Runtime& runtime, const MatMulDims& dims, 
                    const std::string& shaderName, const std::string& testName,
-                   uint32_t workgroupX, uint32_t workgroupY) {
+                   Shape3D groupCount, Shape3D localSize = {0, 0, 0}) {
     
     TensorSpec specA{"A", TensorScalarType::Float32, {dims.M, dims.K}, TensorUsage::Input};
     TensorSpec specB{"B", TensorScalarType::Float32, {dims.K, dims.N}, TensorUsage::Input};
@@ -35,8 +35,9 @@ void runMatMulTest(Runtime& runtime, const MatMulDims& dims,
         shaderName,
         {A, B},
         {C},
-        {workgroupX, workgroupY, 1},
-        pushConstants
+        {groupCount.x, groupCount.y, groupCount.z},
+        pushConstants,
+        localSize
     };
     
     ComputeOp* matmul = runtime.createOp(matmulSpec);
@@ -96,34 +97,42 @@ int main() {
     {
         Runtime runtime(ctx);
         runtime.setPrecision(Precision::FP32);
-        uint32_t wgX = (dims.N + 15) / 16;
-        uint32_t wgY = (dims.M + 15) / 16;
-        runMatMulTest(runtime, dims, "matmul", "Standard MatMul (FP32)", wgX, wgY);
+        Shape3D lSize{16, 16, 1};
+        Shape3D gCount{UP_DIV(dims.N, 16), UP_DIV(dims.M, 16), 1};
+        runMatMulTest(runtime, dims, "matmul", "Standard MatMul (FP32)", gCount, lSize);
     }
     
     // Test cooperative matrix matmul
-    // if (ctx.supportsCoopMat()) {
-    //     Runtime runtime(ctx);
-    //     runtime.setPrecision(Precision::FP32);
-    //     uint32_t wgX = (dims.N + 15) / 16;
-    //     uint32_t wgY = (dims.M + 15) / 16;
-    //     runMatMulTest(runtime, dims, "matmul_coop", "CoopMat MatMul (FP32)", wgX, wgY);
-    // } else {
-    //     std::cout << "Cooperative Matrix not supported, skipping CoopMat test." << std::endl;
-    // }
+    if (ctx.supportsCoopMat()) {
+        Runtime runtime(ctx);
+        runtime.setPrecision(Precision::FP32);
+        uint32_t tileN = 64;
+        uint32_t tileM = 64;
+        uint32_t wgX = UP_DIV(dims.N, tileN);
+        uint32_t wgY = UP_DIV(dims.M, tileM);
+        uint32_t subgroupSize = runtime.getVkCtx().getSubgroupSize();
+        runMatMulTest(runtime, dims, "matmul_coop", "CoopMat MatMul (FP32)", {wgX, wgY, 1}, {subgroupSize, 1, 1});
+    } else {
+        std::cout << "Cooperative Matrix not supported, skipping CoopMat test." << std::endl;
+    }
     
     // Test FP16 if supported
     if (ctx.supportsFP16()) {
         Runtime runtime(ctx);
         runtime.setPrecision(Precision::FP16);
-        uint32_t wgX = (dims.N + 15) / 16;
-        uint32_t wgY = (dims.M + 15) / 16;
-        runMatMulTest(runtime, dims, "matmul", "Standard MatMul (FP16)", wgX, wgY);
+        Shape3D lSize{16, 16, 1};
+        Shape3D gCount{UP_DIV(dims.N, 16), UP_DIV(dims.M, 16), 1};
+        runMatMulTest(runtime, dims, "matmul", "Standard MatMul (FP16)", gCount, lSize);
         
         if (ctx.supportsCoopMat()) {
             Runtime runtime2(ctx);
             runtime2.setPrecision(Precision::FP16);
-            runMatMulTest(runtime2, dims, "matmul_coop", "CoopMat MatMul (FP16)", wgX, wgY);
+            uint32_t tileN = 64;
+            uint32_t tileM = 64;
+            uint32_t wgX = UP_DIV(dims.N, tileN);
+            uint32_t wgY = UP_DIV(dims.M, tileM);
+            uint32_t subgroupSize = runtime.getVkCtx().getSubgroupSize();
+            runMatMulTest(runtime, dims, "matmul_coop", "CoopMat MatMul (FP16)", {wgX, wgY, 1}, {subgroupSize, 1, 1});
         }
     }
     

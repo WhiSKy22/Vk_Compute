@@ -20,6 +20,7 @@ public:
     void loadInput(Tensor& tensor, const void* src, size_t bytes);
     void loadOutput(const Tensor& tensor, void* dst, size_t bytes) const;
     void inference();
+    const VkContext& getVkCtx() {return ctx_;}
 private:
     void resetCommandBuffer();
 
