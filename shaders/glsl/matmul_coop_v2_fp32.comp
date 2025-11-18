@@ -1,0 +1,70 @@
+#version 450
+#extension GL_KHR_cooperative_matrix : require
+#extension GL_KHR_memory_scope_semantics : require
+
+layout(local_size_x_id = 0, local_size_y_id = 1, local_size_z_id = 2) in;
+
+layout(binding = 0) readonly buffer MatrixA {
+    float A[];
+};
+
+layout(binding = 1) readonly buffer MatrixB {
+    float B[];
+};
+
+layout(binding = 2) writeonly buffer MatrixC {
+    float C[];
+};
+
+layout(push_constant) uniform PushConstants {
+    uint M;
+    uint N;
+    uint K;
+} pc;
+
+const uint COOP_M = 64;
+const uint COOP_N = 64;
+const uint COOP_K = 8;
+
+void main() {
+    uint wgRow = gl_WorkGroupID.y;
+    uint wgCol = gl_WorkGroupID.x;
+    
+    // Check bounds
+    if (wgRow * COOP_M >= pc.M || wgCol * COOP_N >= pc.N) {
+        return;
+    }
+    
+    coopmat<float, gl_ScopeSubgroup, COOP_M, COOP_K, gl_MatrixUseA> matA;
+    coopmat<float, gl_ScopeSubgroup, COOP_K, COOP_N, gl_MatrixUseB> matB;
+    coopmat<float, gl_ScopeSubgroup, COOP_M, COOP_N, gl_MatrixUseAccumulator> matC;
+    
+    // Initialize accumulator to zero
+    matC = coopmat<float, gl_ScopeSubgroup, COOP_M, COOP_N, gl_MatrixUseAccumulator>(0.0);
+    
+    uint tilesK = (pc.K + COOP_K - 1) / COOP_K;
+    uint tilesN = (pc.N + COOP_N - 1) / COOP_N;
+    
+    // Tile across K dimension
+    for (uint t = 0; t < tilesK; ++t) {
+        // For matrix A: reordered as (M/COOP_M) × (K/COOP_K) × COOP_M × COOP_K
+        // Tile index: (wgRow, t)
+        // Offset: (wgRow * tilesK + t) * COOP_M * COOP_K
+        uint tileIdxA = wgRow * tilesK + t;
+        uint offsetA = tileIdxA * COOP_M * COOP_K;
+        coopMatLoad(matA, A, offsetA, COOP_K, gl_CooperativeMatrixLayoutRowMajor);
+        
+        // For matrix B: reordered as (K/COOP_K) × (N/COOP_N) × COOP_K × COOP_N
+        // Tile index: (t, wgCol)
+        // Offset: (t * tilesN + wgCol) * COOP_K * COOP_N
+        uint tileIdxB = t * tilesN + wgCol;
+        uint offsetB = tileIdxB * COOP_K * COOP_N;
+        coopMatLoad(matB, B, offsetB, COOP_N, gl_CooperativeMatrixLayoutRowMajor);
+        
+        // Accumulate: C += A * B
+        matC = coopMatMulAdd(matA, matB, matC);
+    }
+    
+    // Store result tile (output C is still in row-major order)
+    coopMatStore(matC, C, wgRow * COOP_M * pc.N + wgCol * COOP_N, pc.N, gl_CooperativeMatrixLayoutRowMajor);
+}

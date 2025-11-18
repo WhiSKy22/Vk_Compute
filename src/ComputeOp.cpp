@@ -1,5 +1,6 @@
 #include "Vk_Compute/ComputeOp.hpp"
 #include <fstream>
+#include <iostream>
 #include <stdexcept>
 
 using namespace vkcompute;
@@ -163,7 +164,9 @@ void ComputeOp::createPipeline() {
     VkComputePipelineCreateInfo info{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
     info.stage = stage;
     info.layout = pipelineLayout_;
-    if (vkCreateComputePipelines(ctx_.device(), VK_NULL_HANDLE, 1, &info, nullptr, &pipeline_) != VK_SUCCESS) {
+    VkResult result = vkCreateComputePipelines(ctx_.device(), VK_NULL_HANDLE, 1, &info, nullptr, &pipeline_);
+    if (result != VK_SUCCESS) {
+        std::cerr << "vkCreateComputePipelines failed with error: " << result << std::endl;
         throw std::runtime_error("Failed compute pipeline");
     }
 }

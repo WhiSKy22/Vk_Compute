@@ -24,7 +24,7 @@ layout(push_constant) uniform PushConstants {
     uint K;
 } pc;
 
-const uint COOP_M = 16;
+const uint COOP_M = 64;
 const uint COOP_N = 16;
 const uint COOP_K = 16;
 
