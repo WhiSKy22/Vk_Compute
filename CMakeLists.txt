@@ -32,3 +32,7 @@ target_link_libraries(Simple PRIVATE Vk_Compute)
 
 add_executable(MatMul demo/MatMul.cpp)
 target_link_libraries(MatMul PRIVATE Vk_Compute)
+
+add_executable(CoopTest demo/CoopTest.cpp)
+target_link_libraries(CoopTest PRIVATE Vk_Compute)
+
