@@ -4,6 +4,8 @@
 #include <iostream>
 #include <chrono>
 #include <cstring>
+#include <cmath>
+#include <random>
 
 using namespace vkcompute;
 
@@ -13,7 +15,72 @@ struct MatMulDims {
     uint32_t K;
 };
 
-void runMatMulTest(Runtime& runtime, const MatMulDims& dims, 
+// CPU reference implementation for verification
+void cpuMatMul(const std::vector<float>& A, const std::vector<float>& B, 
+               std::vector<float>& C, const MatMulDims& dims) {
+    for (uint32_t i = 0; i < dims.M; ++i) {
+        for (uint32_t j = 0; j < dims.N; ++j) {
+            float sum = 0.0f;
+            for (uint32_t k = 0; k < dims.K; ++k) {
+                sum += A[i * dims.K + k] * B[k * dims.N + j];
+            }
+            C[i * dims.N + j] = sum;
+        }
+    }
+}
+
+// Verify GPU results against CPU reference
+bool verifyResults(const std::vector<float>& gpuResult, 
+                   const std::vector<float>& cpuResult,
+                   float tolerance = 1e-2f) {
+    if (gpuResult.size() != cpuResult.size()) {
+        return false;
+    }
+    
+    float maxAbsError = 0.0f;
+    float maxRelError = 0.0f;
+    size_t errorCount = 0;
+    
+    for (size_t i = 0; i < gpuResult.size(); ++i) {
+        float absError = std::abs(gpuResult[i] - cpuResult[i]);
+        float relError = 0.0f;
+        
+        // Calculate relative error
+        // Use absolute error when reference value is near zero to avoid division by zero
+        if (std::abs(cpuResult[i]) > 1e-10f) {
+            relError = absError / std::abs(cpuResult[i]);
+        } else {
+            relError = absError;
+        }
+        
+        maxAbsError = std::max(maxAbsError, absError);
+        maxRelError = std::max(maxRelError, relError);
+        
+        if (relError > tolerance) {
+            errorCount++;
+            if (errorCount <= 5) {  // Print first 5 errors
+                std::cout << "    Error at index " << i << ": GPU=" 
+                          << gpuResult[i] << ", CPU=" << cpuResult[i] 
+                          << ", abs_diff=" << absError 
+                          << ", rel_error=" << (relError * 100.0f) << "%" << std::endl;
+            }
+        }
+    }
+    
+    std::cout << "  Verification: " << (errorCount == 0 ? "PASSED" : "FAILED") << std::endl;
+    std::cout << "  Max absolute error: " << maxAbsError << std::endl;
+    std::cout << "  Max relative error: " << (maxRelError * 100.0f) << "%" << std::endl;
+    if (errorCount > 0) {
+        std::cout << "  Error count: " << errorCount << "/" << gpuResult.size() 
+                  << " (tolerance: " << (tolerance * 100.0f) << "%)" << std::endl;
+    }
+    
+    return errorCount == 0;
+}
+
+void runMatMulTest(Runtime& runtime, const MatMulDims& dims,
+                   const std::vector<float>& dataA, const std::vector<float>& dataB,
+                   const std::vector<float>& cpuResult,
                    const std::string& shaderName, const std::string& testName,
                    Shape3D groupCount, Shape3D localSize = {0, 0, 0}) {
     
@@ -46,12 +113,6 @@ void runMatMulTest(Runtime& runtime, const MatMulDims& dims,
     runtime.enqueue(matmul);
     runtime.endRecord();
     
-    // Initialize matrices
-    std::vector<float> dataA(dims.M * dims.K);
-    std::vector<float> dataB(dims.K * dims.N);
-    for (size_t i = 0; i < dataA.size(); ++i) dataA[i] = static_cast<float>(i % 10) / 10.0f;
-    for (size_t i = 0; i < dataB.size(); ++i) dataB[i] = static_cast<float>(i % 10) / 10.0f;
-    
     runtime.loadInput(*A, dataA.data(), sizeof(float) * dataA.size());
     runtime.loadInput(*B, dataB.data(), sizeof(float) * dataB.size());
     
@@ -68,7 +129,10 @@ void runMatMulTest(Runtime& runtime, const MatMulDims& dims,
     
     double elapsed = std::chrono::duration<double, std::milli>(end - start).count() / iterations;
     
-    // Verify result
+    // Calculate GFLOPS: 2*M*N*K operations (multiply-add)
+    double gflops = (1.0 * dims.M * dims.N * dims.K) / (elapsed * 1e6);
+    
+    // Get GPU result
     std::vector<float> result(dims.M * dims.N);
     runtime.loadOutput(*C, result.data(), sizeof(float) * result.size());
     
@@ -76,11 +140,16 @@ void runMatMulTest(Runtime& runtime, const MatMulDims& dims,
     std::cout << "  Matrix size: " << dims.M << "x" << dims.K << " * " 
               << dims.K << "x" << dims.N << std::endl;
     std::cout << "  Average time: " << elapsed << " ms" << std::endl;
+    std::cout << "  Performance: " << gflops << " GFLOPS" << std::endl;
     std::cout << "  First 5 results: ";
     for (int i = 0; i < 5 && i < (int)result.size(); ++i) {
         std::cout << result[i] << " ";
     }
-    std::cout << std::endl << std::endl;
+    std::cout << std::endl;
+    
+    // Verify results
+    verifyResults(result, cpuResult);
+    std::cout << std::endl;
 }
 
 int main() {
@@ -91,7 +160,32 @@ int main() {
     std::cout << "Cooperative Matrix support: " << (ctx.supportsCoopMat() ? "Yes" : "No") << std::endl;
     std::cout << std::endl;
     
-    MatMulDims dims{256, 256, 256};  // M, N, K
+    MatMulDims dims{1024, 1024, 1024};  // M, N, K
+    
+    // Prepare shared input data
+    std::cout << "Preparing test data..." << std::endl;
+    std::vector<float> dataA(dims.M * dims.K);
+    std::vector<float> dataB(dims.K * dims.N);
+{
+    // Initialize random number generator
+    std::random_device rd;
+    std::mt19937 gen(rd());
+    std::uniform_real_distribution<float> dis(0.0f, 1.0f);
+    
+    for (size_t i = 0; i < dataA.size(); ++i) dataA[i] = dis(gen);
+    for (size_t i = 0; i < dataB.size(); ++i) dataB[i] = dis(gen);
+}
+
+    
+    // Compute CPU reference result
+    std::cout << "Computing CPU reference result..." << std::endl;
+    std::vector<float> cpuResult(dims.M * dims.N);
+    auto cpuStart = std::chrono::high_resolution_clock::now();
+    cpuMatMul(dataA, dataB, cpuResult, dims);
+    auto cpuEnd = std::chrono::high_resolution_clock::now();
+    double cpuTime = std::chrono::duration<double, std::milli>(cpuEnd - cpuStart).count();
+    std::cout << "CPU computation time: " << cpuTime << " ms" << std::endl;
+    std::cout << std::endl;
     
     // Test standard matmul
     {
@@ -99,7 +193,8 @@ int main() {
         runtime.setPrecision(Precision::FP32);
         Shape3D lSize{16, 16, 1};
         Shape3D gCount{UP_DIV(dims.N, 16), UP_DIV(dims.M, 16), 1};
-        runMatMulTest(runtime, dims, "matmul", "Standard MatMul (FP32)", gCount, lSize);
+        runMatMulTest(runtime, dims, dataA, dataB, cpuResult, 
+                      "matmul", "Standard MatMul (FP32)", gCount, lSize);
     }
     
     // Test cooperative matrix matmul
@@ -111,7 +206,9 @@ int main() {
         uint32_t wgX = UP_DIV(dims.N, tileN);
         uint32_t wgY = UP_DIV(dims.M, tileM);
         uint32_t subgroupSize = runtime.getVkCtx().getSubgroupSize();
-        runMatMulTest(runtime, dims, "matmul_coop", "CoopMat MatMul (FP32)", {wgX, wgY, 1}, {subgroupSize, 1, 1});
+        runMatMulTest(runtime, dims, dataA, dataB, cpuResult,
+                      "matmul_coop", "CoopMat MatMul (FP32)", 
+                      {wgX, wgY, 1}, {subgroupSize, 1, 1});
     } else {
         std::cout << "Cooperative Matrix not supported, skipping CoopMat test." << std::endl;
     }
@@ -122,7 +219,8 @@ int main() {
         runtime.setPrecision(Precision::FP16);
         Shape3D lSize{16, 16, 1};
         Shape3D gCount{UP_DIV(dims.N, 16), UP_DIV(dims.M, 16), 1};
-        runMatMulTest(runtime, dims, "matmul", "Standard MatMul (FP16)", gCount, lSize);
+        runMatMulTest(runtime, dims, dataA, dataB, cpuResult,
+                      "matmul", "Standard MatMul (FP16)", gCount, lSize);
         
         if (ctx.supportsCoopMat()) {
             Runtime runtime2(ctx);
@@ -131,8 +229,10 @@ int main() {
             uint32_t tileM = 64;
             uint32_t wgX = UP_DIV(dims.N, tileN);
             uint32_t wgY = UP_DIV(dims.M, tileM);
-            uint32_t subgroupSize = runtime.getVkCtx().getSubgroupSize();
-            runMatMulTest(runtime, dims, "matmul_coop", "CoopMat MatMul (FP16)", {wgX, wgY, 1}, {subgroupSize, 1, 1});
+            uint32_t subgroupSize = runtime2.getVkCtx().getSubgroupSize();
+            runMatMulTest(runtime2, dims, dataA, dataB, cpuResult,
+                          "matmul_coop", "CoopMat MatMul (FP16)", 
+                          {wgX, wgY, 1}, {subgroupSize, 1, 1});
         }
     }
     
