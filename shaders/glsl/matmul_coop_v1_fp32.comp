@@ -1,0 +1,105 @@
+#version 450
+#extension GL_KHR_cooperative_matrix : require
+#extension GL_KHR_memory_scope_semantics : require
+
+layout(local_size_x_id = 0, local_size_y_id = 1, local_size_z_id = 2) in;
+
+layout(binding = 0) readonly buffer MatrixA {
+    float A[];
+};
+
+layout(binding = 1) readonly buffer MatrixB {
+    float B[];
+};
+
+layout(binding = 2) writeonly buffer MatrixC {
+    float C[];
+};
+
+layout(push_constant) uniform PushConstants {
+    uint M;
+    uint N;
+    uint K;
+} pc;
+
+const uint COOP_M = 64;
+const uint COOP_N = 64;
+const uint COOP_K = 8;
+
+const uint TILE_M = 1;
+const uint TILE_N = 2;
+
+void main() {
+    uint wgRow = gl_WorkGroupID.y;
+    uint wgCol = gl_WorkGroupID.x;
+    
+    // Each workgroup processes a TILE_M x TILE_N block of cooperative matrices
+    uint baseRow = wgRow * COOP_M * TILE_M;
+    uint baseCol = wgCol * COOP_N * TILE_N;
+    
+    if (baseRow >= pc.M || baseCol >= pc.N) {
+        return;
+    }
+    
+    // Accumulator tiles
+    coopmat<float, gl_ScopeSubgroup, COOP_M, COOP_N, gl_MatrixUseAccumulator> matC[TILE_M][TILE_N];
+
+    // Initialize all accumulator tiles to zero
+    for (uint i = 0; i < TILE_M; ++i) {
+        for (uint j = 0; j < TILE_N; ++j) {
+            matC[i][j] = coopmat<float, gl_ScopeSubgroup, COOP_M, COOP_N, gl_MatrixUseAccumulator>(0.0);
+        }
+    }
+    
+    // Tile across K dimension
+    for (uint t = 0; t < (pc.K + COOP_K - 1) / COOP_K; ++t) {
+        uint kStart = t * COOP_K;
+        
+        if (kStart >= pc.K) break;
+        
+        // Load A tiles for each row tile
+        coopmat<float, gl_ScopeSubgroup, COOP_M, COOP_K, gl_MatrixUseA> matA[TILE_M];
+        for (uint i = 0; i < TILE_M; ++i) {
+            uint rowOffset = i * COOP_M;
+            uint globalRow = baseRow + rowOffset;
+            if (globalRow < pc.M) {
+                coopMatLoad(matA[i], A, globalRow * pc.K + kStart, pc.K, gl_CooperativeMatrixLayoutRowMajor);
+            }
+        }
+        
+        // Process each B tile column and accumulate
+        for (uint j = 0; j < TILE_N; ++j) {
+            uint colOffset = j * COOP_N;
+            uint globalCol = baseCol + colOffset;
+            
+            if (globalCol < pc.N) {
+                // Load B tile
+                coopmat<float, gl_ScopeSubgroup, COOP_K, COOP_N, gl_MatrixUseB> matB;
+                coopMatLoad(matB, B, kStart * pc.N + globalCol, pc.N, gl_CooperativeMatrixLayoutRowMajor);
+                
+                // Multiply-accumulate for each row tile
+                for (uint i = 0; i < TILE_M; ++i) {
+                    uint rowOffset = i * COOP_M;
+                    uint globalRow = baseRow + rowOffset;
+                    if (globalRow < pc.M) {
+                        matC[i][j] = coopMatMulAdd(matA[i], matB, matC[i][j]);
+                    }
+                }
+            }
+        }
+    }
+    
+    // Store result tiles
+    for (uint i = 0; i < TILE_M; ++i) {
+        for (uint j = 0; j < TILE_N; ++j) {
+            uint rowOffset = i * COOP_M;
+            uint colOffset = j * COOP_N;
+            uint globalRow = baseRow + rowOffset;
+            uint globalCol = baseCol + colOffset;
+            
+            if (globalRow < pc.M && globalCol < pc.N) {
+                coopMatStore(matC[i][j], C, globalRow * pc.N + globalCol, pc.N, gl_CooperativeMatrixLayoutRowMajor);
+            }
+        }
+    }
+}

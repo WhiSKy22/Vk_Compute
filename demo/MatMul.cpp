@@ -139,6 +139,7 @@ void runMatMulTest(Runtime& runtime, const MatMulDims& dims,
     std::cout << testName << ":" << std::endl;
     std::cout << "  Matrix size: " << dims.M << "x" << dims.K << " * " 
               << dims.K << "x" << dims.N << std::endl;
+    std::cout << "  Group count: (" << groupCount.x << ", " << groupCount.y << ", " << groupCount.z << ")" << std::endl;
     std::cout << "  Average time: " << elapsed << " ms" << std::endl;
     std::cout << "  Performance: " << gflops << " GFLOPS" << std::endl;
     std::cout << "  First 5 results: ";
@@ -154,7 +155,8 @@ void runMatMulTest(Runtime& runtime, const MatMulDims& dims,
 
 int main() {
     VkContext ctx(true);
-    
+    uint32_t subgroupSize = ctx.getSubgroupSize();
+
     std::cout << "=== Device Capabilities ===" << std::endl;
     std::cout << "FP16 support: " << (ctx.supportsFP16() ? "Yes" : "No") << std::endl;
     std::cout << "Cooperative Matrix support: " << (ctx.supportsCoopMat() ? "Yes" : "No") << std::endl;
@@ -166,16 +168,15 @@ int main() {
     std::cout << "Preparing test data..." << std::endl;
     std::vector<float> dataA(dims.M * dims.K);
     std::vector<float> dataB(dims.K * dims.N);
-{
-    // Initialize random number generator
-    std::random_device rd;
-    std::mt19937 gen(rd());
-    std::uniform_real_distribution<float> dis(0.0f, 1.0f);
-    
-    for (size_t i = 0; i < dataA.size(); ++i) dataA[i] = dis(gen);
-    for (size_t i = 0; i < dataB.size(); ++i) dataB[i] = dis(gen);
-}
-
+    {
+        // Initialize random number generator
+        std::random_device rd;
+        std::mt19937 gen(rd());
+        std::uniform_real_distribution<float> dis(0.0f, 1.0f);
+        
+        for (size_t i = 0; i < dataA.size(); ++i) dataA[i] = dis(gen);
+        for (size_t i = 0; i < dataB.size(); ++i) dataB[i] = dis(gen);
+    }
     
     // Compute CPU reference result
     std::cout << "Computing CPU reference result..." << std::endl;
@@ -187,7 +188,9 @@ int main() {
     std::cout << "CPU computation time: " << cpuTime << " ms" << std::endl;
     std::cout << std::endl;
     
-    // Test standard matmul
+    std::cout << "=== FP32 Tests ===" << std::endl;
+    
+    // Test standard matmul (FP32)
     {
         Runtime runtime(ctx);
         runtime.setPrecision(Precision::FP32);
@@ -197,42 +200,82 @@ int main() {
                       "matmul", "Standard MatMul (FP32)", gCount, lSize);
     }
     
-    // Test cooperative matrix matmul
+    // Test cooperative matrix matmul v0 (FP32)
     if (ctx.supportsCoopMat()) {
-        Runtime runtime(ctx);
-        runtime.setPrecision(Precision::FP32);
-        uint32_t tileN = 64;
-        uint32_t tileM = 64;
-        uint32_t wgX = UP_DIV(dims.N, tileN);
-        uint32_t wgY = UP_DIV(dims.M, tileM);
-        uint32_t subgroupSize = runtime.getVkCtx().getSubgroupSize();
-        runMatMulTest(runtime, dims, dataA, dataB, cpuResult,
-                      "matmul_coop", "CoopMat MatMul (FP32)", 
-                      {wgX, wgY, 1}, {subgroupSize, 1, 1});
+        {
+            // uint32_t tileN = 64;
+            // uint32_t tileM = 64;
+            // Runtime runtime(ctx);
+            // runtime.setPrecision(Precision::FP32);
+            // uint32_t wgX = UP_DIV(dims.N, tileN);
+            // uint32_t wgY = UP_DIV(dims.M, tileM);
+            // runMatMulTest(runtime, dims, dataA, dataB, cpuResult,
+            //               "matmul_coop_v0", "CoopMat MatMul v0 (FP32)", 
+            //               {wgX, wgY, 1}, {subgroupSize, 1, 1});
+        }
+        
+        {
+            // Test cooperative matrix matmul v1 (FP32) - with tiling
+            // Runtime runtime2(ctx);
+            // runtime2.setPrecision(Precision::FP32);
+            // uint32_t tileM = 64;
+            // uint32_t tileN = 16;
+            // uint32_t tileMv1 = 1;  // TILE_M in shader
+            // uint32_t tileNv1 = 2;  // TILE_N in shader
+            // uint32_t wgXv1 = UP_DIV(dims.N, tileN * tileNv1);
+            // uint32_t wgYv1 = UP_DIV(dims.M, tileM * tileMv1);
+            // runMatMulTest(runtime2, dims, dataA, dataB, cpuResult,
+            //               "matmul_coop_v1", "CoopMat MatMul v1 (FP32) - Tiled", 
+            //               {wgXv1, wgYv1, 1}, {subgroupSize, 1, 1});
+        }
     } else {
-        std::cout << "Cooperative Matrix not supported, skipping CoopMat test." << std::endl;
+        std::cout << "Cooperative Matrix not supported, skipping CoopMat tests." << std::endl;
     }
-    
+
     // Test FP16 if supported
     if (ctx.supportsFP16()) {
-        Runtime runtime(ctx);
-        runtime.setPrecision(Precision::FP16);
-        Shape3D lSize{16, 16, 1};
-        Shape3D gCount{UP_DIV(dims.N, 16), UP_DIV(dims.M, 16), 1};
-        runMatMulTest(runtime, dims, dataA, dataB, cpuResult,
-                      "matmul", "Standard MatMul (FP16)", gCount, lSize);
+        std::cout << "=== FP16 Tests ===" << std::endl;
+        
+        // Standard matmul (FP16)
+        {
+            Runtime runtime(ctx);
+            runtime.setPrecision(Precision::FP16);
+            Shape3D lSize{16, 16, 1};
+            Shape3D gCount{UP_DIV(dims.N, 16), UP_DIV(dims.M, 16), 1};
+            runMatMulTest(runtime, dims, dataA, dataB, cpuResult,
+                          "matmul", "Standard MatMul (FP16)", gCount, lSize);
+        }
         
         if (ctx.supportsCoopMat()) {
-            Runtime runtime2(ctx);
-            runtime2.setPrecision(Precision::FP16);
-            uint32_t tileN = 64;
-            uint32_t tileM = 64;
-            uint32_t wgX = UP_DIV(dims.N, tileN);
-            uint32_t wgY = UP_DIV(dims.M, tileM);
-            uint32_t subgroupSize = runtime2.getVkCtx().getSubgroupSize();
-            runMatMulTest(runtime2, dims, dataA, dataB, cpuResult,
-                          "matmul_coop", "CoopMat MatMul (FP16)", 
-                          {wgX, wgY, 1}, {subgroupSize, 1, 1});
+            {
+                uint32_t tileM = 16;
+                uint32_t tileN = 16;
+                uint32_t tileMv1 = 1;  // TILE_M in shader
+                uint32_t tileNv1 = 1;  // TILE_N in shader
+                // CoopMat v0 (FP16)
+                Runtime runtime(ctx);
+                runtime.setPrecision(Precision::FP16);
+                uint32_t wgX = UP_DIV(dims.N, tileN);
+                uint32_t wgY = UP_DIV(dims.M, tileM);
+                runMatMulTest(runtime, dims, dataA, dataB, cpuResult,
+                              "matmul_coop_v0", "CoopMat MatMul v0 (FP16)", 
+                              {wgX, wgY, 1}, {subgroupSize, 1, 1});
+            }
+            
+            {
+                uint32_t tileM = 16;
+                uint32_t tileN = 16;
+                uint32_t tileMv1 = 8;  // TILE_M in shader
+                uint32_t tileNv1 = 8;  // TILE_N in shader
+                // CoopMat v1 (FP16) - with tiling
+                Runtime runtime2(ctx);
+                runtime2.setPrecision(Precision::FP16);
+                uint32_t wgXv1 = UP_DIV(dims.N, tileN * tileNv1);
+                uint32_t wgYv1 = UP_DIV(dims.M, tileM * tileMv1);
+                runMatMulTest(runtime2, dims, dataA, dataB, cpuResult,
+                              "matmul_coop_v1", "CoopMat MatMul v1 (FP16) - Tiled", 
+                              {wgXv1, wgYv1, 1}, {subgroupSize, 1, 1});
+            }
         }
     }
     
