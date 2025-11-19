@@ -13,10 +13,10 @@ struct TestDims {
 };
 
 bool runCoopMatTest(const VkContext& ctx, const std::string& shaderName, 
-                    const std::string& testName, uint32_t subgroupSize) {
+                    const std::string& testName, uint32_t subgroupSize, Precision precision) {
     try {
         Runtime runtime(ctx);
-        runtime.setPrecision(Precision::FP32);
+        runtime.setPrecision(precision);
         
         TestDims dims{256, 256, 256};
         
@@ -37,7 +37,7 @@ bool runCoopMatTest(const VkContext& ctx, const std::string& shaderName,
             shaderName,
             {A, B},
             {C},
-            {4, 4, 1},  // Small dispatch for testing
+            {1, 1, 1},  // Small dispatch for testing
             pushConstants,
             {subgroupSize, 1, 1}
         };
@@ -81,47 +81,22 @@ int main() {
         std::cout << "Cooperative Matrix not supported on this device." << std::endl;
         return 0;
     }
-    
-    // Test 1: Single coopmat variable
-    std::cout << "Test 1: Single CoopMat Variable" << std::endl;
-    runCoopMatTest(ctx, "single", "Single CoopMat", subgroupSize);
-    std::cout << std::endl;
-    
-    // Test 2: Array of 2 coopmat
-    std::cout << "Test 2: Array of 2 CoopMat" << std::endl;
-    runCoopMatTest(ctx, "array2", "Array[2] CoopMat", subgroupSize);
-    std::cout << std::endl;
-    
-    // Test 3: Array of 4 coopmat
-    std::cout << "Test 3: Array of 4 CoopMat" << std::endl;
-    runCoopMatTest(ctx, "array4", "Array[4] CoopMat", subgroupSize);
-    std::cout << std::endl;
-    
-    // Test 4: Array of 8 coopmat
-    std::cout << "Test 4: Array of 8 CoopMat" << std::endl;
-    runCoopMatTest(ctx, "array8", "Array[8] CoopMat", subgroupSize);
-    std::cout << std::endl;
-    
-    // Test 5: 2D array [2][2]
-    std::cout << "Test 5: 2D Array [2][2] CoopMat" << std::endl;
-    runCoopMatTest(ctx, "array2d22", "2D Array [2][2] CoopMat", subgroupSize);
-    std::cout << std::endl;
-    
-    // Test 6: 2D array [3][3]
-    std::cout << "Test 6: 2D Array [3][3] CoopMat" << std::endl;
-    runCoopMatTest(ctx, "array2d33", "2D Array [3][3] CoopMat", subgroupSize);
-    std::cout << std::endl;
-    
-    // Test 7: Multiple separate variables
-    std::cout << "Test 7: Multiple Separate Variables" << std::endl;
-    runCoopMatTest(ctx, "amount", "Multiple CoopMat Variables", subgroupSize);
-    std::cout << std::endl;
-    
-    // Test 8: Large 2D array [4][4]
-    // std::cout << "Test 8: 2D Array [4][4] CoopMat" << std::endl;
-    // runCoopMatTest(ctx, "array2d44", "2D Array [4][4] CoopMat", subgroupSize);
+
+    // std::cout << "=== Testing Multiple Accumulators (C) ===" << std::endl;
+    // runCoopMatTest(ctx, "amount_C", "Multiple C (FP32)", subgroupSize, Precision::FP32);
+    // runCoopMatTest(ctx, "amount_C", "Multiple C (FP16)", subgroupSize, Precision::FP16);
     // std::cout << std::endl;
-    
+
+    // std::cout << "=== Testing Multiple A Matrices ===" << std::endl;
+    // runCoopMatTest(ctx, "amount_A", "Multiple A (FP32)", subgroupSize, Precision::FP32);
+    // runCoopMatTest(ctx, "amount_A", "Multiple A (FP16)", subgroupSize, Precision::FP16);
+    // std::cout << std::endl;
+
+    std::cout << "=== Testing Multiple B Matrices ===" << std::endl;
+    runCoopMatTest(ctx, "amount_B", "Multiple B (FP32)", subgroupSize, Precision::FP32);
+    runCoopMatTest(ctx, "amount_B", "Multiple B (FP16)", subgroupSize, Precision::FP16);
+    std::cout << std::endl;
+
     std::cout << "=== Tests Complete ===" << std::endl;
     
     return 0;

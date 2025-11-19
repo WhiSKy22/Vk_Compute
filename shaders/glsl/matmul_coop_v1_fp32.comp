@@ -23,11 +23,11 @@ layout(push_constant) uniform PushConstants {
 } pc;
 
 const uint COOP_M = 64;
-const uint COOP_N = 32;
+const uint COOP_N = 16;
 const uint COOP_K = 8;
 
 const uint TILE_M = 1;
-const uint TILE_N = 1;
+const uint TILE_N = 2;
 
 void main() {
     uint wgRow = gl_WorkGroupID.y;

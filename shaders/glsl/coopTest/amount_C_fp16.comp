@@ -1,0 +1,35 @@
+#version 450
+#extension GL_KHR_cooperative_matrix : require
+#extension GL_KHR_memory_scope_semantics : require
+#extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
+#extension GL_EXT_shader_16bit_storage : require
+
+layout(local_size_x_id = 0, local_size_y_id = 1, local_size_z_id = 2) in;
+
+layout(binding = 0) readonly buffer MatrixA { float16_t A[]; };
+layout(binding = 1) readonly buffer MatrixB { float16_t B[]; };
+layout(binding = 2) writeonly buffer MatrixC { float16_t C[]; };
+
+layout(push_constant) uniform PushConstants {
+    uint M; uint N; uint K;
+} pc;
+
+const uint COOP_M = 64;
+const uint COOP_N = 16;
+const uint COOP_K = 16;
+
+void main() {
+    coopmat<float16_t, gl_ScopeSubgroup, COOP_M, COOP_N, gl_MatrixUseAccumulator> matC0;
+    coopmat<float16_t, gl_ScopeSubgroup, COOP_M, COOP_N, gl_MatrixUseAccumulator> matC1;
+
+    matC0 = coopmat<float16_t, gl_ScopeSubgroup, COOP_M, COOP_N, gl_MatrixUseAccumulator>(0.0);
+    matC1 = coopmat<float16_t, gl_ScopeSubgroup, COOP_M, COOP_N, gl_MatrixUseAccumulator>(0.0);
+
+    uint row = gl_WorkGroupID.y * COOP_M;
+    uint col = gl_WorkGroupID.x * COOP_N;
+    
+    if (row < pc.M && col < pc.N) {
+        coopMatStore(matC0, C, row * pc.N + col, pc.N, gl_CooperativeMatrixLayoutRowMajor);
+        coopMatStore(matC1, C, row * pc.N + col, pc.N, gl_CooperativeMatrixLayoutRowMajor);
+    }
+}

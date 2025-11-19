@@ -253,7 +253,7 @@ int main() {
                           {wgX, wgY, 1}, {subgroupSize, 1, 1});
         }
 
-        if (false)
+        if (true)
         {
             Runtime runtime(ctx);
             runtime.setPrecision(Precision::FP32);
@@ -261,7 +261,7 @@ int main() {
             uint32_t coopM = 64;
             uint32_t coopN = 16;
             uint32_t tileM = 1;
-            uint32_t tileN = 2;
+            uint32_t tileN = 1;
             uint32_t wgXv1 = UP_DIV(dims.N, coopN * tileN);
             uint32_t wgYv1 = UP_DIV(dims.M, coopM * tileM);
 
