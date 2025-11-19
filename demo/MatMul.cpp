@@ -287,6 +287,22 @@ int main() {
                           "matmul_coop_v2", "Reordered CoopMat MatMul (FP32)",
                           {wgX, wgY, 1}, {subgroupSize, 1, 1});
         }
+
+        if (true)
+        {
+            Runtime runtime(ctx);
+            runtime.setPrecision(Precision::FP32);
+
+            uint32_t coopM = 64;
+            uint32_t coopN = 64;
+            // Each WG processes 2 tiles in N dimension
+            uint32_t wgX = UP_DIV(dims.N, coopN * 2);
+            uint32_t wgY = UP_DIV(dims.M, coopM);
+
+            runMatMulTest(runtime, dims, dataA, dataB, cpuResult,
+                          "matmul_coop_v3", "Cache Reuse CoopMat MatMul (FP32)",
+                          {wgX, wgY, 1}, {subgroupSize, 1, 1});
+        }
     } else {
         std::cout << "Cooperative Matrix not supported, skipping CoopMat tests." << std::endl;
     }
@@ -354,6 +370,22 @@ int main() {
                 runMatMulTest(runtime, dims, dataA_reordered, dataB_reordered, cpuResult,
                             "matmul_coop_v2", "Reordered CoopMat MatMul (FP16)", 
                             {wgX, wgY, 1}, {subgroupSize, 1, 1});
+            }
+
+            if (true)
+            {
+                Runtime runtime(ctx);
+                runtime.setPrecision(Precision::FP16);
+
+                uint32_t coopM = 64;
+                uint32_t coopN = 64;
+                // Each WG processes 2 tiles in N dimension
+                uint32_t wgX = UP_DIV(dims.N, coopN * 2);
+                uint32_t wgY = UP_DIV(dims.M, coopM);
+
+                runMatMulTest(runtime, dims, dataA, dataB, cpuResult,
+                              "matmul_coop_v3", "Cache Reuse CoopMat MatMul (FP16)", 
+                              {wgX, wgY, 1}, {subgroupSize, 1, 1});
             }
         } else {
         std::cout << "Cooperative Matrix not supported, skipping CoopMat tests." << std::endl;

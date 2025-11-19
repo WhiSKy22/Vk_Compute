@@ -15,7 +15,7 @@ for root, _, files in os.walk(SHADER_DIR):
             out_name = base_name + ".spv"
             out_path = os.path.join(OUT_DIR, out_name)
             result = subprocess.run(
-                ["glslangValidator", "-V", shader_path, "-o", out_path],
+                ["glslangValidator", "-V", shader_path, "--target-env", "vulkan1.2", "-o", out_path],
                 capture_output=True, text=True
             )
             if result.returncode == 0:

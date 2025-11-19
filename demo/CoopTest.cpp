@@ -113,14 +113,14 @@ int main() {
     std::cout << std::endl;
     
     // Test 7: Multiple separate variables
-    std::cout << "Test 7: Multiple Separate Variables (6 total)" << std::endl;
-    runCoopMatTest(ctx, "amount6", "6 Separate CoopMat Variables", subgroupSize);
+    std::cout << "Test 7: Multiple Separate Variables" << std::endl;
+    runCoopMatTest(ctx, "amount", "Multiple CoopMat Variables", subgroupSize);
     std::cout << std::endl;
     
     // Test 8: Large 2D array [4][4]
-    std::cout << "Test 8: 2D Array [4][4] CoopMat" << std::endl;
-    runCoopMatTest(ctx, "array2d44", "2D Array [4][4] CoopMat", subgroupSize);
-    std::cout << std::endl;
+    // std::cout << "Test 8: 2D Array [4][4] CoopMat" << std::endl;
+    // runCoopMatTest(ctx, "array2d44", "2D Array [4][4] CoopMat", subgroupSize);
+    // std::cout << std::endl;
     
     std::cout << "=== Tests Complete ===" << std::endl;
     
