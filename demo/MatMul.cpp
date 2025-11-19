@@ -253,7 +253,7 @@ int main() {
                           {wgX, wgY, 1}, {subgroupSize, 1, 1});
         }
 
-        if (true)
+        if (false)
         {
             Runtime runtime(ctx);
             runtime.setPrecision(Precision::FP32);
@@ -301,6 +301,21 @@ int main() {
 
             runMatMulTest(runtime, dims, dataA, dataB, cpuResult,
                           "matmul_coop_v3", "Cache Reuse CoopMat MatMul (FP32)",
+                          {wgX, wgY, 1}, {subgroupSize, 1, 1});
+        }
+
+        if (true)
+        {
+            Runtime runtime(ctx);
+            runtime.setPrecision(Precision::FP32);
+
+            uint32_t coopM = 64;
+            uint32_t coopN = 64;
+            uint32_t wgX = UP_DIV(dims.N, coopN);
+            uint32_t wgY = UP_DIV(dims.M, coopM);
+
+            runMatMulTest(runtime, dims, dataA, dataB, cpuResult,
+                          "matmul_coop_v4", "SharedMem CoopMat MatMul (FP32)",
                           {wgX, wgY, 1}, {subgroupSize, 1, 1});
         }
     } else {
@@ -385,6 +400,21 @@ int main() {
 
                 runMatMulTest(runtime, dims, dataA, dataB, cpuResult,
                               "matmul_coop_v3", "Cache Reuse CoopMat MatMul (FP16)", 
+                              {wgX, wgY, 1}, {subgroupSize, 1, 1});
+            }
+
+            if (true)
+            {
+                Runtime runtime(ctx);
+                runtime.setPrecision(Precision::FP16);
+
+                uint32_t coopM = 64;
+                uint32_t coopN = 64;
+                uint32_t wgX = UP_DIV(dims.N, coopN);
+                uint32_t wgY = UP_DIV(dims.M, coopM);
+
+                runMatMulTest(runtime, dims, dataA, dataB, cpuResult,
+                              "matmul_coop_v4", "SharedMem CoopMat MatMul (FP16)", 
                               {wgX, wgY, 1}, {subgroupSize, 1, 1});
             }
         } else {
