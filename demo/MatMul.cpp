@@ -309,14 +309,48 @@ int main() {
             Runtime runtime(ctx);
             runtime.setPrecision(Precision::FP32);
 
+            // Optimized v5 Configuration:
+            // Workgroup computes a 128x128 tile using 4 subgroups (2x2).
+            // Reuse: A is reused 2x, B is reused 2x.
+            uint32_t wgTileM = 128;
+            uint32_t wgTileN = 128;
+            
+            uint32_t wgX = UP_DIV(dims.N, wgTileN);
+            uint32_t wgY = UP_DIV(dims.M, wgTileM);
+
+            // Local Size = 4 * SubgroupSize (e.g., 4 * 64 = 256 threads)
+            runMatMulTest(runtime, dims, dataA, dataB, cpuResult,
+                          "matmul_coop_v4", "SharedMem 2x2 Reuse (FP32)",
+                          {wgX, wgY, 1}, {subgroupSize * 4, 1, 1});
+        }
+
+        if (true)
+        {
+            Runtime runtime(ctx);
+            runtime.setPrecision(Precision::FP32);
+
+            // 配置：每个Workgroup 4个Subgroup (2x2排列)
+            // 这种方式不使用Shared Memory，仅增加Workgroup内的线程并发
+            // X 永远是最内层的维度
+            uint32_t subgroupsX = 2;
+            uint32_t subgroupsY = 4;
+            uint32_t totalSubgroups = subgroupsX * subgroupsY;
+            
             uint32_t coopM = 64;
             uint32_t coopN = 64;
-            uint32_t wgX = UP_DIV(dims.N, coopN);
-            uint32_t wgY = UP_DIV(dims.M, coopM);
+            
+            // Workgroup 处理的总尺寸
+            uint32_t wgTileM = subgroupsY * coopM; // 128
+            uint32_t wgTileN = subgroupsX * coopN; // 128
+            
+            // 计算 Workgroup 数量 (Grid Size)
+            uint32_t wgX = UP_DIV(dims.N, wgTileN);
+            uint32_t wgY = UP_DIV(dims.M, wgTileM);
 
+            // Local Size = SubgroupSize * Subgroup数量
             runMatMulTest(runtime, dims, dataA, dataB, cpuResult,
-                          "matmul_coop_v4", "SharedMem CoopMat MatMul (FP32)",
-                          {wgX, wgY, 1}, {subgroupSize, 1, 1});
+                          "matmul_coop_v5", "Multi-Subgroup (2x2) No-SharedMem (FP32)",
+                          {wgX, wgY, 1}, {subgroupSize * totalSubgroups, 1, 1});
         }
     } else {
         std::cout << "Cooperative Matrix not supported, skipping CoopMat tests." << std::endl;
@@ -408,14 +442,43 @@ int main() {
                 Runtime runtime(ctx);
                 runtime.setPrecision(Precision::FP16);
 
-                uint32_t coopM = 64;
-                uint32_t coopN = 64;
-                uint32_t wgX = UP_DIV(dims.N, coopN);
-                uint32_t wgY = UP_DIV(dims.M, coopM);
+                // Optimized v4 Configuration (Simplified):
+                uint32_t wgTileM = 64;
+                uint32_t wgTileN = 128;
+                
+                uint32_t wgX = UP_DIV(dims.N, wgTileN);
+                uint32_t wgY = UP_DIV(dims.M, wgTileM);
 
                 runMatMulTest(runtime, dims, dataA, dataB, cpuResult,
-                              "matmul_coop_v4", "SharedMem CoopMat MatMul (FP16)", 
-                              {wgX, wgY, 1}, {subgroupSize, 1, 1});
+                            "matmul_coop_v4", "SharedMem CoopMat MatMul (FP16)",
+                            {wgX, wgY, 1}, {subgroupSize * 2, 1, 1});
+            }
+
+            if (true)
+            {
+                Runtime runtime(ctx);
+                runtime.setPrecision(Precision::FP16);
+
+                // 配置：每个Workgroup 8个Subgroup (2x4排列)
+                uint32_t subgroupsX = 4;
+                uint32_t subgroupsY = 4;
+                uint32_t totalSubgroups = subgroupsX * subgroupsY;
+                
+                uint32_t coopM = 64;
+                uint32_t coopN = 64;
+                
+                // Workgroup 处理的总尺寸
+                uint32_t wgTileM = subgroupsY * coopM; 
+                uint32_t wgTileN = subgroupsX * coopN; 
+                
+                // 计算 Workgroup 数量 (Grid Size)
+                uint32_t wgX = UP_DIV(dims.N, wgTileN);
+                uint32_t wgY = UP_DIV(dims.M, wgTileM);
+
+                // Local Size = SubgroupSize * Subgroup数量
+                runMatMulTest(runtime, dims, dataA, dataB, cpuResult,
+                              "matmul_coop_v5", "Multi-Subgroup (2x4) No-SharedMem (FP16)",
+                              {wgX, wgY, 1}, {subgroupSize * totalSubgroups, 1, 1});
             }
         } else {
         std::cout << "Cooperative Matrix not supported, skipping CoopMat tests." << std::endl;

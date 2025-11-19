@@ -1,78 +1,108 @@
 #version 450
 #extension GL_KHR_cooperative_matrix : require
 #extension GL_KHR_memory_scope_semantics : require
+#extension GL_KHR_shader_subgroup_basic : require
 #extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
 #extension GL_EXT_shader_16bit_storage : require
-#extension GL_KHR_shader_subgroup_basic : require
 
-layout(local_size_x_id = 0, local_size_y_id = 1, local_size_z_id = 2) in;
+layout(local_size_x_id = 0, local_size_y = 1, local_size_z = 1) in;
 
-layout(binding = 0) readonly buffer MatrixA { float16_t A[]; };
-layout(binding = 1) readonly buffer MatrixB { float16_t B[]; };
-layout(binding = 2) writeonly buffer MatrixC { float16_t C[]; };
+layout(binding = 0) readonly buffer MatrixA {
+    float16_t A[];
+};
+
+layout(binding = 1) readonly buffer MatrixB {
+    float16_t B[];
+};
+
+layout(binding = 2) writeonly buffer MatrixC {
+    float16_t C[];
+};
 
 layout(push_constant) uniform PushConstants {
-    uint M; uint N; uint K;
+    uint M;
+    uint N;
+    uint K;
 } pc;
+
+// Configuration
+const uint TILE_M = 64; 
+const uint TILE_N = 128; 
+const uint TILE_K = 32; // Larger K tile for FP16
 
 const uint COOP_M = 64;
 const uint COOP_N = 64;
 const uint COOP_K = 16;
 
-// Shared memory: A(64x16), B(16x64)
-shared float16_t shA[COOP_M * COOP_K];
-shared float16_t shB[COOP_K * COOP_N];
+// Shared Memory
+// shA: 64 rows * 32 cols
+shared float16_t shA[TILE_M * TILE_K];
+// shB: 32 rows * 128 cols
+shared float16_t shB[TILE_K * TILE_N];
 
 void main() {
-    uint wgRow = gl_WorkGroupID.y;
+    uint lx = gl_LocalInvocationID.x;
     uint wgCol = gl_WorkGroupID.x;
-    uint tid = gl_SubgroupInvocationID;
-
-    if (wgRow * COOP_M >= pc.M || wgCol * COOP_N >= pc.N) return;
-
+    uint wgRow = gl_WorkGroupID.y;
+    
+    uint sgID = lx / 64; 
+    
     coopmat<float16_t, gl_ScopeSubgroup, COOP_M, COOP_N, gl_MatrixUseAccumulator> matC;
     matC = coopmat<float16_t, gl_ScopeSubgroup, COOP_M, COOP_N, gl_MatrixUseAccumulator>(float16_t(0.0));
 
-    for (uint k = 0; k < pc.K; k += COOP_K) {
-        // 1. Load A (64x16)
-        // Each thread loads 1 row (16 halves = 32 bytes)
-        if (tid < COOP_M) {
-            uint row = tid;
-            uint baseIdx = (wgRow * COOP_M + row) * pc.K + k;
-            
-            // Manual unroll for 16 elements
-            for (uint i = 0; i < 16; ++i) {
-                shA[row * COOP_K + i] = A[baseIdx + i];
+    for (uint k = 0; k < pc.K; k += TILE_K) {
+        
+        // Load A (64x32 = 2048 elements) -> 16 per thread
+        for (uint i = 0; i < 16; ++i) {
+            uint idx = lx + i * 128;
+            if (idx < TILE_M * TILE_K) {
+                uint row = idx / TILE_K;
+                uint col = idx % TILE_K;
+                uint gRow = wgRow * TILE_M + row;
+                uint gCol = k + col;
+                
+                float16_t val = float16_t(0.0);
+                if (gRow < pc.M && gCol < pc.K) val = A[gRow * pc.K + gCol];
+                shA[idx] = val;
             }
         }
 
-        // 2. Load B (16x64)
-        // 16 rows, 64 cols. Total 1024 elements.
-        // 64 threads. Each thread loads 16 elements.
-        // Mapping: Threads 0-3 load Row 0, 4-7 load Row 1...
-        // row = tid / 4. col_start = (tid % 4) * 16.
-        {
-            uint row = tid / 4;
-            uint col = (tid % 4) * 16;
-            uint baseIdx = (k + row) * pc.N + (wgCol * COOP_N + col);
-
-            for (uint i = 0; i < 16; ++i) {
-                shB[row * COOP_N + col + i] = B[baseIdx + i];
+        // Load B (32x128 = 4096 elements) -> 32 per thread
+        for (uint i = 0; i < 32; ++i) {
+            uint idx = lx + i * 128;
+            if (idx < TILE_K * TILE_N) {
+                uint row = idx / TILE_N;
+                uint col = idx % TILE_N;
+                uint gRow = k + row;
+                uint gCol = wgCol * TILE_N + col;
+                
+                float16_t val = float16_t(0.0);
+                if (gRow < pc.K && gCol < pc.N) val = B[gRow * pc.N + gCol];
+                shB[idx] = val;
             }
         }
 
         barrier();
 
-        coopmat<float16_t, gl_ScopeSubgroup, COOP_M, COOP_K, gl_MatrixUseA> matA;
-        coopmat<float16_t, gl_ScopeSubgroup, COOP_K, COOP_N, gl_MatrixUseB> matB;
+        for (uint kk = 0; kk < TILE_K; kk += COOP_K) {
+            coopmat<float16_t, gl_ScopeSubgroup, COOP_M, COOP_K, gl_MatrixUseA> matA;
+            coopmat<float16_t, gl_ScopeSubgroup, COOP_K, COOP_N, gl_MatrixUseB> matB;
 
-        coopMatLoad(matA, shA, 0, COOP_K, gl_CooperativeMatrixLayoutRowMajor);
-        coopMatLoad(matB, shB, 0, COOP_N, gl_CooperativeMatrixLayoutRowMajor);
+            coopMatLoad(matA, shA, kk, TILE_K, gl_CooperativeMatrixLayoutRowMajor);
+            
+            uint baseB = kk * TILE_N + (sgID * COOP_N);
+            coopMatLoad(matB, shB, baseB, TILE_N, gl_CooperativeMatrixLayoutRowMajor);
 
-        matC = coopMatMulAdd(matA, matB, matC);
+            matC = coopMatMulAdd(matA, matB, matC);
+        }
 
         barrier();
     }
 
-    coopMatStore(matC, C, wgRow * COOP_M * pc.N + wgCol * COOP_N, pc.N, gl_CooperativeMatrixLayoutRowMajor);
+    uint gRowStart = wgRow * TILE_M;
+    uint gColStart = wgCol * TILE_N + sgID * COOP_N;
+
+    if (gRowStart < pc.M && gColStart < pc.N) {
+        coopMatStore(matC, C, gRowStart * pc.N + gColStart, pc.N, gl_CooperativeMatrixLayoutRowMajor);
+    }
 }

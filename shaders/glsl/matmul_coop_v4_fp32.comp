@@ -3,98 +3,140 @@
 #extension GL_KHR_memory_scope_semantics : require
 #extension GL_KHR_shader_subgroup_basic : require
 
-layout(local_size_x_id = 0, local_size_y_id = 1, local_size_z_id = 2) in;
+layout(local_size_x_id = 0, local_size_y = 1, local_size_z = 1) in;
 
+// Use vec4 alias to force vectorized loads
 layout(binding = 0) readonly buffer MatrixA { float A[]; };
+layout(binding = 0) readonly buffer MatrixAVec4 { vec4 A_vec4[]; };
+
 layout(binding = 1) readonly buffer MatrixB { float B[]; };
+layout(binding = 1) readonly buffer MatrixBVec4 { vec4 B_vec4[]; };
+
 layout(binding = 2) writeonly buffer MatrixC { float C[]; };
 
 layout(push_constant) uniform PushConstants {
-    uint M; uint N; uint K;
+    uint M;
+    uint N;
+    uint K;
 } pc;
+
+// Configuration
+const uint TILE_M = 128; 
+const uint TILE_N = 128; 
+const uint TILE_K = 32;
 
 const uint COOP_M = 64;
 const uint COOP_N = 64;
 const uint COOP_K = 8;
 
-// Shared memory for one tile of A (64x8) and B (8x64)
-shared float shA[COOP_M * COOP_K];
-shared float shB[COOP_K * COOP_N];
+// Shared Memory
+shared float shA[TILE_M * TILE_K];
+shared float shB[TILE_K * TILE_N];
 
 void main() {
-    uint wgRow = gl_WorkGroupID.y;
+    uint lx = gl_LocalInvocationID.x;
     uint wgCol = gl_WorkGroupID.x;
-    uint tid = gl_SubgroupInvocationID; // Assuming subgroup size 64 matches local_size_x
+    uint wgRow = gl_WorkGroupID.y;
+    
+    // FIX 1: Use built-in gl_SubgroupID to ensure uniformity within the hardware wave.
+    // This works for both Wave64 (4 subgroups of 64) and Wave128 (4 subgroups of 128).
+    uint sgID = gl_SubgroupID;
+    
+    // Map Subgroup ID to 2x2 Tile Layout
+    // 0 | 1
+    // --+--
+    // 2 | 3
+    uint sgRow = sgID / 2; 
+    uint sgCol = sgID % 2; 
 
-    if (wgRow * COOP_M >= pc.M || wgCol * COOP_N >= pc.N) return;
-
+    // Initialize Accumulator
     coopmat<float, gl_ScopeSubgroup, COOP_M, COOP_N, gl_MatrixUseAccumulator> matC;
     matC = coopmat<float, gl_ScopeSubgroup, COOP_M, COOP_N, gl_MatrixUseAccumulator>(0.0);
 
-    // Loop over K in chunks of COOP_K
-    for (uint k = 0; k < pc.K; k += COOP_K) {
-        // --- Collaborative Load into Shared Memory ---
+    // Loop over K
+    for (uint k = 0; k < pc.K; k += TILE_K) {
         
-        // 1. Load A tile (64 rows x 8 cols)
-        // Each thread loads one row (8 floats)
-        // A is RowMajor: A[row][k]
-        if (tid < COOP_M) {
-            uint row = tid;
-            uint globalRow = wgRow * COOP_M + row;
-            uint globalK = k;
-            
-            // Vectorized load (2 x vec4)
-            uint baseIdx = globalRow * pc.K + globalK;
-            // We manually load to avoid alignment issues with vec4 casts on arbitrary pointers
-            // Unrolling for performance
-            shA[row * COOP_K + 0] = A[baseIdx + 0];
-            shA[row * COOP_K + 1] = A[baseIdx + 1];
-            shA[row * COOP_K + 2] = A[baseIdx + 2];
-            shA[row * COOP_K + 3] = A[baseIdx + 3];
-            shA[row * COOP_K + 4] = A[baseIdx + 4];
-            shA[row * COOP_K + 5] = A[baseIdx + 5];
-            shA[row * COOP_K + 6] = A[baseIdx + 6];
-            shA[row * COOP_K + 7] = A[baseIdx + 7];
+        // --- Vectorized Load Global -> Shared ---
+        // FIX 2: Use gl_WorkGroupSize.x for stride to handle variable thread counts (256 vs 512)
+        // avoiding race conditions and ensuring full coverage.
+        uint wgSize = gl_WorkGroupSize.x;
+        
+        // Load A (Row Major)
+        // Total vec4s to load: (128 * 32) / 4 = 1024
+        // Loop limit: ceil(1024 / wgSize) -> 4 for 256 threads, 2 for 512 threads.
+        // We use a safe upper bound of 4.
+        for (uint i = 0; i < 4; ++i) {
+            uint vecIdx = lx + i * wgSize; 
+            if (vecIdx < (TILE_M * TILE_K) / 4) {
+                uint row = vecIdx / (TILE_K / 4);
+                uint colVec = vecIdx % (TILE_K / 4);
+                uint col = colVec * 4;
+
+                uint gRow = wgRow * TILE_M + row;
+                uint gCol = k + col;
+
+                vec4 val = vec4(0.0);
+                if (gRow < pc.M && gCol < pc.K) {
+                    val = A_vec4[(gRow * pc.K + gCol) / 4];
+                }
+                
+                uint shBase = vecIdx * 4;
+                shA[shBase + 0] = val.x;
+                shA[shBase + 1] = val.y;
+                shA[shBase + 2] = val.z;
+                shA[shBase + 3] = val.w;
+            }
         }
 
-        // 2. Load B tile (8 rows x 64 cols)
-        // We have 64 threads. Total elements 8 * 64 = 512.
-        // Each thread loads 8 floats.
-        // Mapping: Threads 0-7 load Row 0, 8-15 load Row 1, etc.
-        {
-            uint row = tid / 8;       // 0..7
-            uint colChunk = tid % 8;  // 0..7
-            uint col = colChunk * 8;  // 0, 8, 16...
-            
-            uint globalRow = k + row;
-            uint globalCol = wgCol * COOP_N + col;
-            
-            uint baseIdx = globalRow * pc.N + globalCol;
-            
-            shB[row * COOP_N + col + 0] = B[baseIdx + 0];
-            shB[row * COOP_N + col + 1] = B[baseIdx + 1];
-            shB[row * COOP_N + col + 2] = B[baseIdx + 2];
-            shB[row * COOP_N + col + 3] = B[baseIdx + 3];
-            shB[row * COOP_N + col + 4] = B[baseIdx + 4];
-            shB[row * COOP_N + col + 5] = B[baseIdx + 5];
-            shB[row * COOP_N + col + 6] = B[baseIdx + 6];
-            shB[row * COOP_N + col + 7] = B[baseIdx + 7];
+        // Load B (Row Major)
+        for (uint i = 0; i < 4; ++i) {
+            uint vecIdx = lx + i * wgSize;
+            if (vecIdx < (TILE_K * TILE_N) / 4) {
+                uint row = vecIdx / (TILE_N / 4);
+                uint colVec = vecIdx % (TILE_N / 4);
+                uint col = colVec * 4;
+
+                uint gRow = k + row;
+                uint gCol = wgCol * TILE_N + col;
+
+                vec4 val = vec4(0.0);
+                if (gRow < pc.K && gCol < pc.N) {
+                    val = B_vec4[(gRow * pc.N + gCol) / 4];
+                }
+
+                uint shBase = vecIdx * 4;
+                shB[shBase + 0] = val.x;
+                shB[shBase + 1] = val.y;
+                shB[shBase + 2] = val.z;
+                shB[shBase + 3] = val.w;
+            }
         }
 
-        barrier(); // Wait for shared memory load
+        barrier();
 
-        // --- Compute using Shared Memory ---
-        coopmat<float, gl_ScopeSubgroup, COOP_M, COOP_K, gl_MatrixUseA> matA;
-        coopmat<float, gl_ScopeSubgroup, COOP_K, COOP_N, gl_MatrixUseB> matB;
+        // --- Compute ---
+        for (uint kk = 0; kk < TILE_K; kk += COOP_K) {
+            coopmat<float, gl_ScopeSubgroup, COOP_M, COOP_K, gl_MatrixUseA> matA;
+            coopmat<float, gl_ScopeSubgroup, COOP_K, COOP_N, gl_MatrixUseB> matB;
 
-        // Load from Shared Memory
-        coopMatLoad(matA, shA, 0, COOP_K, gl_CooperativeMatrixLayoutRowMajor);
-        coopMatLoad(matB, shB, 0, COOP_N, gl_CooperativeMatrixLayoutRowMajor);
+            // Now baseA and baseB are guaranteed to be uniform within the subgroup
+            uint baseA = (sgRow * COOP_M) * TILE_K + kk;
+            coopMatLoad(matA, shA, baseA, TILE_K, gl_CooperativeMatrixLayoutRowMajor);
 
-        matC = coopMatMulAdd(matA, matB, matC);
+            uint baseB = kk * TILE_N + (sgCol * COOP_N);
+            coopMatLoad(matB, shB, baseB, TILE_N, gl_CooperativeMatrixLayoutRowMajor);
 
-        barrier(); // Wait before overwriting shared memory in next iteration
+            matC = coopMatMulAdd(matA, matB, matC);
+        }
+
+        barrier();
     }
 
-    coopMatStore(matC, C, wgRow * COOP_M * pc.N + wgCol * COOP_N, pc.N, gl_CooperativeMatrixLayoutRowMajor);
+    // --- Store ---
+    uint gRowStart = wgRow * TILE_M + sgRow * COOP_M;
+    uint gColStart = wgCol * TILE_N + sgCol * COOP_N;
+
+    if (gRowStart < pc.M && gColStart < pc.N) {
+        coopMatStore(matC, C, gRowStart * pc.N + gColStart, pc.N, gl_CooperativeMatrixLayoutRowMajor);
+    }
 }
