@@ -3,7 +3,7 @@
 #extension GL_KHR_memory_scope_semantics : require
 #extension GL_KHR_shader_subgroup_basic : require
 
-layout(local_size_x_id = 0, local_size_y = 1, local_size_z = 1) in;
+layout(local_size_x_id = 0, local_size_y_id = 1, local_size_z_id = 2) in;
 
 // Use vec4 alias to force vectorized loads
 layout(binding = 0) readonly buffer MatrixA { float A[]; };

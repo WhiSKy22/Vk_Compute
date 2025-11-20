@@ -1,14 +1,12 @@
 #version 450
 
-layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+layout(local_size_x_id = 0, local_size_y_id = 1, local_size_z_id = 2) in;
 
 layout(binding = 0) writeonly buffer OutBuf {
     float out_data[];
 };
 
-layout(push_constant) uniform PushConstants {
-    uint iter;
-} pc;
+layout(constant_id = 3) const uint iter = 1;
 
 void main() {
     // 初始化多个独立的寄存器，用于隐藏指令延迟
@@ -25,7 +23,7 @@ void main() {
     float b = 0.000001; // 加数
 
     // 主循环：纯计算
-    for (uint i = 0; i < pc.iter; ++i) {
+    for (uint i = 0; i < iter; ++i) {
         // 64 FMAs (128 FLOPs) per iteration
         // 8 chains, unrolled 8 times
         r0 = fma(r0, a, b); r1 = fma(r1, a, b); r2 = fma(r2, a, b); r3 = fma(r3, a, b);

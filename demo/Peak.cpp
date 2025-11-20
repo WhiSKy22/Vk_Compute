@@ -21,10 +21,13 @@ void runPeakFlopsTest(const VkContext& ctx, Precision precision, bool useVector)
     std::cout << "------------------------------------------------" << std::endl;
     std::cout << "Running Peak FLOPS Benchmark (" << precisionStr << " - " << typeStr << ")" << std::endl;
 
-    uint32_t localSize = 64;
-    uint32_t groupCount = 4096; 
+    // 我按照你的方式修改后，我发现，runPeakFlopsTest这个函数中计算出的flops相对于localSize线性增长，但这完全不合理
+    // 而对于runPeakFlopsCoopTest来说，测算出来的性能则是正常的
+    // 请你帮助我分析一下原因
+    uint32_t localSize = 128;
+    uint32_t groupCount = 4096;
     uint32_t totalThreads = groupCount * localSize;
-    uint32_t iterations = 50000; 
+    uint32_t iterations = 50000;
 
     TensorSpec specOut{"Out", TensorScalarType::Float32, {localSize}, TensorUsage::Output};
     Tensor* outTensor = runtime.createTensor(specOut);
@@ -41,8 +44,9 @@ void runPeakFlopsTest(const VkContext& ctx, Precision precision, bool useVector)
         {},           
         {outTensor},  
         {groupCount, 1, 1},
-        pushConstants,
-        {localSize, 1, 1}
+        {},
+        {localSize, 1, 1},
+        {{3, iterations}}
     };
 
     ComputeOp* op = runtime.createOp(opSpec);
@@ -85,7 +89,7 @@ void runPeakFlopsCoopTest(const VkContext& ctx, Precision precision) {
     uint32_t subgroupSize = ctx.getSubgroupSize();
     
     // [修改] 设置每个 Workgroup 包含的 Subgroup 数量 (例如 4)
-    uint32_t subgroupsPerWorkgroup = 2;
+    uint32_t subgroupsPerWorkgroup = 4;
     uint32_t localSize = subgroupSize * subgroupsPerWorkgroup;
     
     // 调整 Group Count
@@ -133,8 +137,9 @@ void runPeakFlopsCoopTest(const VkContext& ctx, Precision precision) {
         {tensorA, tensorB}, 
         {outTensor},  
         {groupCount, 1, 1},
-        pushConstants,
-        {localSize, 1, 1} 
+        {}, // pushConstants
+        {localSize, 1, 1},
+        {{3, iterations}} // specializationConstants
     };
 
     ComputeOp* op = runtime.createOp(opSpec);

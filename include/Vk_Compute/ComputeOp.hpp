@@ -4,6 +4,7 @@
 #include <vector>
 #include <string>
 #include "Util.hpp"
+#include <map>
 
 namespace vkcompute {
 
@@ -22,6 +23,7 @@ struct ComputeOpSpec {
     Shape3D groupCount;
     std::vector<uint8_t> pushConstants;
     Shape3D localSize{0, 0, 0};
+    std::map<uint32_t, uint32_t> specializationConstants;
 };
 
 class ComputeOp {

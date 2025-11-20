@@ -3,7 +3,7 @@
 #extension GL_KHR_memory_scope_semantics : require
 #extension GL_KHR_shader_subgroup_basic : require
 
-layout(local_size_x_id = 0, local_size_y = 1, local_size_z = 1) in;
+layout(local_size_x_id = 0, local_size_y_id = 1, local_size_z_id = 2) in;
 
 // 增加输入 Binding
 layout(binding = 0) readonly buffer MatrixA {
@@ -18,9 +18,7 @@ layout(binding = 2) writeonly buffer OutBuf {
     float out_data[];
 };
 
-layout(push_constant) uniform PushConstants {
-    uint iter;
-} pc;
+layout(constant_id = 3) const uint iter = 1;
 
 const uint M = 64;
 const uint N = 64;
@@ -35,7 +33,7 @@ void main() {
 
     coopmat<float, gl_ScopeSubgroup, M, N, gl_MatrixUseAccumulator> matC = coopmat<float, gl_ScopeSubgroup, M, N, gl_MatrixUseAccumulator>(0.0);
 
-    for (uint i = 0; i < pc.iter; ++i) {
+    for (uint i = 0; i < iter; ++i) {
         matC = coopMatMulAdd(matA, matB, matC);
     }
 

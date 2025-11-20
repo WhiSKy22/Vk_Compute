@@ -103,41 +103,28 @@ void ComputeOp::createPipelineLayout() {
 VkSpecializationInfo ComputeOp::createSpecializationInfo() {
     VkSpecializationInfo specInfo{};
     
-    // 检查是否需要设置 local_size
-    if (spec_.localSize.x == 0 && spec_.localSize.y == 0 && spec_.localSize.z == 0) {
-        return specInfo; // 返回空的 specialization info，使用 shader 默认值
-    }
-    
-    // 准备 specialization 数据
-    // 约定：constant_id 0 = local_size_x, 1 = local_size_y, 2 = local_size_z
     specializationData_.clear();
     specializationEntries_.clear();
     
-    if (spec_.localSize.x > 0) {
-        specializationData_.push_back(spec_.localSize.x);
-        specializationEntries_.push_back({
-            0,  // constantID
-            static_cast<uint32_t>((specializationData_.size() - 1) * sizeof(uint32_t)),  // offset
-            sizeof(uint32_t)  // size
-        });
+    // 合并 localSize 和用户自定义的 specializationConstants
+    // 约定：constant_id 0 = local_size_x, 1 = local_size_y, 2 = local_size_z
+    std::map<uint32_t, uint32_t> combinedConstants = spec_.specializationConstants;
+
+    if (spec_.localSize.x > 0) combinedConstants[0] = spec_.localSize.x;
+    if (spec_.localSize.y > 0) combinedConstants[1] = spec_.localSize.y;
+    if (spec_.localSize.z > 0) combinedConstants[2] = spec_.localSize.z;
+
+    if (combinedConstants.empty()) {
+        return specInfo; 
     }
     
-    if (spec_.localSize.y > 0) {
-        specializationData_.push_back(spec_.localSize.y);
+    for (const auto& [id, value] : combinedConstants) {
         specializationEntries_.push_back({
-            1,
-            static_cast<uint32_t>((specializationData_.size() - 1) * sizeof(uint32_t)),
+            id,
+            static_cast<uint32_t>(specializationData_.size() * sizeof(uint32_t)),
             sizeof(uint32_t)
         });
-    }
-    
-    if (spec_.localSize.z > 0) {
-        specializationData_.push_back(spec_.localSize.z);
-        specializationEntries_.push_back({
-            2,
-            static_cast<uint32_t>((specializationData_.size() - 1) * sizeof(uint32_t)),
-            sizeof(uint32_t)
-        });
+        specializationData_.push_back(value);
     }
     
     specInfo.mapEntryCount = static_cast<uint32_t>(specializationEntries_.size());
@@ -147,6 +134,7 @@ VkSpecializationInfo ComputeOp::createSpecializationInfo() {
     
     return specInfo;
 }
+
 
 void ComputeOp::createPipeline() {
     VkSpecializationInfo specInfo = createSpecializationInfo();
