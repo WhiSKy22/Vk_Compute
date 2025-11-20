@@ -3,6 +3,7 @@
 #extension GL_KHR_memory_scope_semantics : require
 #extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
 #extension GL_EXT_shader_16bit_storage : require
+#extension GL_KHR_shader_subgroup_basic : require
 
 layout(local_size_x_id = 0, local_size_y = 1, local_size_z = 1) in;
 
@@ -39,7 +40,6 @@ void main() {
         matC = coopMatMulAdd(matA, matB, matC);
     }
 
-    if (gl_GlobalInvocationID.x == 0 && gl_GlobalInvocationID.y == 0 && gl_GlobalInvocationID.z == 0) {
-        coopMatStore(matC, out_data, 0, N, gl_CooperativeMatrixLayoutRowMajor);
-    }
+    uint offset = gl_SubgroupID * M * N;
+    coopMatStore(matC, out_data, offset, N, gl_CooperativeMatrixLayoutRowMajor);
 }

@@ -81,21 +81,26 @@ void runPeakFlopsCoopTest(const VkContext& ctx, Precision precision) {
     std::cout << "------------------------------------------------" << std::endl;
     std::cout << "Running Peak FLOPS Benchmark (" << precisionStr << " - Cooperative Matrix)" << std::endl;
 
-    // CoopMat 必须使用 subgroup size 作为 local_size_x
+    // CoopMat 必须使用 subgroup size 作为 local_size_x 的基准
     uint32_t subgroupSize = ctx.getSubgroupSize();
-    uint32_t localSize = subgroupSize;
     
-    // 调整 Group Count 以保证足够的负载
-    uint32_t groupCount = 4096;
-    uint32_t totalSubgroups = groupCount; 
-    uint32_t iterations = 64;
+    // [修改] 设置每个 Workgroup 包含的 Subgroup 数量 (例如 4)
+    uint32_t subgroupsPerWorkgroup = 2;
+    uint32_t localSize = subgroupSize * subgroupsPerWorkgroup;
+    
+    // 调整 Group Count
+    // 保持总的 Subgroup 数量足够多以填满 GPU
+    uint32_t totalSubgroupsTarget = 4096;
+    uint32_t groupCount = totalSubgroupsTarget / subgroupsPerWorkgroup;
+    uint32_t totalSubgroups = groupCount * subgroupsPerWorkgroup;
+    uint32_t iterations = 1000;
 
     // CoopMat 形状 (必须与 Shader 一致)
     uint32_t M = 64;
     uint32_t N = 64;
     uint32_t K = (precision == Precision::FP32) ? 8 : 16;
 
-    // 1. 创建输入 Tensor (Workaround for driver crash on constant init)
+    // 1. 创建输入 Tensor
     uint32_t sizeA = M * K;
     uint32_t sizeB = K * N;
     TensorSpec specA{"A", TensorScalarType::Float32, {sizeA}, TensorUsage::Input};
@@ -104,14 +109,17 @@ void runPeakFlopsCoopTest(const VkContext& ctx, Precision precision) {
     Tensor* tensorA = runtime.createTensor(specA);
     Tensor* tensorB = runtime.createTensor(specB);
 
-    // 填充数据为 1.0，避免 0 乘 0 被优化
+    // 填充数据
     std::vector<float> hostA(sizeA, 1.0f);
     std::vector<float> hostB(sizeB, 1.0f);
     runtime.loadInput(*tensorA, hostA.data(), sizeA * sizeof(float));
     runtime.loadInput(*tensorB, hostB.data(), sizeB * sizeof(float));
 
-    // 输出 Buffer
-    uint32_t outSize = M * N;
+    // [修改] 输出 Buffer 大小调整
+    // 为了防止编译器优化掉非 0 号 Subgroup 的计算，让每个 Subgroup 都有地方写数据
+    // 大小 = 一个矩阵大小 * 每个 Workgroup 的 Subgroup 数
+    // 不同的 Workgroup 会复用这块内存（会发生竞争，但对于 Peak 测试不影响，只要写操作发生即可）
+    uint32_t outSize = M * N * subgroupsPerWorkgroup;
     TensorSpec specOut{"Out", TensorScalarType::Float32, {outSize}, TensorUsage::Output};
     Tensor* outTensor = runtime.createTensor(specOut);
 
@@ -122,7 +130,7 @@ void runPeakFlopsCoopTest(const VkContext& ctx, Precision precision) {
         "peak_flops_coop",
         "shaders/spv",
         "peak_flops_coop", 
-        {tensorA, tensorB}, // 添加输入
+        {tensorA, tensorB}, 
         {outTensor},  
         {groupCount, 1, 1},
         pushConstants,
@@ -155,6 +163,7 @@ void runPeakFlopsCoopTest(const VkContext& ctx, Precision precision) {
     double tflops = (totalFlops / elapsedSeconds) / 1e12;
 
     std::cout << "  Subgroups: " << totalSubgroups << " (Size: " << subgroupSize << ")" << std::endl;
+    std::cout << "  Workgroup Config: " << localSize << " threads (" << subgroupsPerWorkgroup << " subgroups/WG)" << std::endl;
     std::cout << "  Shape (MxNxK): " << M << "x" << N << "x" << K << std::endl;
     std::cout << "  Iterations: " << iterations << std::endl;
     std::cout << "  Avg Time: " << (elapsedSeconds * 1000.0) << " ms" << std::endl;
@@ -170,7 +179,7 @@ int main() {
         // 1. Scalar FP32
         runPeakFlopsTest(ctx, Precision::FP32, false);
         // 2. Vector FP32
-        runPeakFlopsTest(ctx, Precision::FP32, true);
+        // runPeakFlopsTest(ctx, Precision::FP32, true);
         // 3. CoopMat FP32
         runPeakFlopsCoopTest(ctx, Precision::FP32);
 
@@ -178,7 +187,7 @@ int main() {
             // 4. Scalar FP16
             runPeakFlopsTest(ctx, Precision::FP16, false);
             // 5. Vector FP16
-            runPeakFlopsTest(ctx, Precision::FP16, true);
+            // runPeakFlopsTest(ctx, Precision::FP16, true);
             // 6. CoopMat FP16
             runPeakFlopsCoopTest(ctx, Precision::FP16);
         } else {
