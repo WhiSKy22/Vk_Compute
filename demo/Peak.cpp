@@ -11,9 +11,6 @@ using namespace vkcompute;
 const uint64_t FMAS_PER_ITER = 64;
 const uint64_t FLOPS_PER_FMA = 2;
 
-// CoopMat 循环展开次数 (与 Shader 保持一致)
-const uint64_t COOP_OPS_PER_ITER = 1;
-
 void runPeakFlopsTest(const VkContext& ctx, Precision precision, bool useVector) {
     Runtime runtime(ctx);
     runtime.setPrecision(precision);
@@ -72,10 +69,8 @@ void runPeakFlopsTest(const VkContext& ctx, Precision precision, bool useVector)
     double totalFlops = (double)totalThreads * (double)iterations * (double)FMAS_PER_ITER * (double)FLOPS_PER_FMA * vectorFactor;
     double tflops = (totalFlops / elapsedSeconds) / 1e12;
 
-    std::cout << "  Threads: " << totalThreads << std::endl;
-    std::cout << "  Iterations: " << iterations << std::endl;
-    std::cout << "  Avg Time: " << (elapsedSeconds * 1000.0) << " ms" << std::endl;
-    std::cout << "  Performance: " << std::fixed << std::setprecision(2) << tflops << " TFLOPS" << std::endl;
+    std::cout << "Avg Time: " << (elapsedSeconds * 1000.0) << " ms" << std::endl;
+    std::cout << "Performance: " << std::fixed << std::setprecision(2) << tflops << " TFLOPS" << std::endl;
 }
 
 void runPeakFlopsCoopTest(const VkContext& ctx, Precision precision) {
@@ -155,8 +150,8 @@ void runPeakFlopsCoopTest(const VkContext& ctx, Precision precision) {
     double elapsedSeconds = std::chrono::duration<double>(end - start).count() / benchLoops;
 
     // 计算 FLOPs
-    double flopsPerOp = 1.0 * (double)M * (double)N * (double)K;
-    double totalFlops = (double)totalSubgroups * (double)iterations * (double)COOP_OPS_PER_ITER * flopsPerOp;
+    double flopsPerOp = 2.0 * (double)M * (double)N * (double)K;
+    double totalFlops = (double)totalSubgroups * (double)iterations  * flopsPerOp;
     double tflops = (totalFlops / elapsedSeconds) / 1e12;
 
     std::cout << "  Subgroups: " << totalSubgroups << " (Size: " << subgroupSize << ")" << std::endl;
@@ -173,17 +168,17 @@ int main() {
         std::cout << "Subgroup Size: " << ctx.getSubgroupSize() << std::endl;
 
         // 1. Scalar FP32
-        // runPeakFlopsTest(ctx, Precision::FP32, false);
+        runPeakFlopsTest(ctx, Precision::FP32, false);
         // 2. Vector FP32
-        // runPeakFlopsTest(ctx, Precision::FP32, true);
+        runPeakFlopsTest(ctx, Precision::FP32, true);
         // 3. CoopMat FP32
         runPeakFlopsCoopTest(ctx, Precision::FP32);
 
         if (ctx.supportsFP16()) {
             // 4. Scalar FP16
-            // runPeakFlopsTest(ctx, Precision::FP16, false);
+            runPeakFlopsTest(ctx, Precision::FP16, false);
             // 5. Vector FP16
-            // runPeakFlopsTest(ctx, Precision::FP16, true);
+            runPeakFlopsTest(ctx, Precision::FP16, true);
             // 6. CoopMat FP16
             runPeakFlopsCoopTest(ctx, Precision::FP16);
         } else {

@@ -188,7 +188,7 @@ std::vector<float> runMatMulTest(Runtime& runtime, const MatMulDims& dims,
     double elapsed = std::chrono::duration<double, std::milli>(end - start).count() / iterations;
     
     // Calculate GFLOPS: 2*M*N*K operations (multiply-add)
-    double gflops = (1.0 * dims.M * dims.N * dims.K) / (elapsed * 1e6);
+    double gflops = (2.0 * dims.M * dims.N * dims.K) / (elapsed * 1e6);
     
     // Get GPU result
     std::vector<float> result(dims.M * dims.N);
