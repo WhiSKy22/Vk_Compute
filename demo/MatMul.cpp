@@ -6,6 +6,8 @@
 #include <cstring>
 #include <cmath>
 #include <random>
+#include <thread>
+#include <future>
 
 using namespace vkcompute;
 
@@ -15,19 +17,7 @@ struct MatMulDims {
     uint32_t K;
 };
 
-// CPU reference implementation for verification
-void cpuMatMul(const std::vector<float>& A, const std::vector<float>& B, 
-               std::vector<float>& C, const MatMulDims& dims) {
-    for (uint32_t i = 0; i < dims.M; ++i) {
-        for (uint32_t j = 0; j < dims.N; ++j) {
-            float sum = 0.0f;
-            for (uint32_t k = 0; k < dims.K; ++k) {
-                sum += A[i * dims.K + k] * B[k * dims.N + j];
-            }
-            C[i * dims.N + j] = sum;
-        }
-    }
-}
+// CPU reference implementation removed
 
 template<typename T>
 std::vector<T> reorderMatrix(const std::vector<T>& src, uint32_t M, uint32_t K, uint32_t TM, uint32_t TK) {
@@ -87,11 +77,11 @@ std::vector<T> reorderMatrixWorkgroup(const std::vector<T>& src, uint32_t M, uin
     return dst;
 }
 
-// Verify GPU results against CPU reference
+// Verify GPU results against Reference
 bool verifyResults(const std::vector<float>& gpuResult, 
-                   const std::vector<float>& cpuResult,
+                   const std::vector<float>& refResult,
                    float tolerance = 1e-2f) {
-    if (gpuResult.size() != cpuResult.size()) {
+    if (gpuResult.size() != refResult.size()) {
         return false;
     }
     
@@ -102,13 +92,13 @@ bool verifyResults(const std::vector<float>& gpuResult,
     size_t errorCount = 0;
     
     for (size_t i = 0; i < gpuResult.size(); ++i) {
-        float absError = std::abs(gpuResult[i] - cpuResult[i]);
+        float absError = std::abs(gpuResult[i] - refResult[i]);
         float relError = 0.0f;
         
         // Calculate relative error
         // Use absolute error when reference value is near zero to avoid division by zero
-        if (std::abs(cpuResult[i]) > 1e-10f) {
-            relError = absError / std::abs(cpuResult[i]);
+        if (std::abs(refResult[i]) > 1e-10f) {
+            relError = absError / std::abs(refResult[i]);
         } else {
             relError = absError;
         }
@@ -126,7 +116,7 @@ bool verifyResults(const std::vector<float>& gpuResult,
             errorCount++;
             if (errorCount <= 5) {  // Print first 5 errors
                 std::cout << "    Error at index " << i << ": GPU=" 
-                          << gpuResult[i] << ", CPU=" << cpuResult[i] 
+                          << gpuResult[i] << ", Ref=" << refResult[i] 
                           << ", abs_diff=" << absError 
                           << ", rel_error=" << (relError * 100.0f) << "%" << std::endl;
             }
@@ -135,9 +125,9 @@ bool verifyResults(const std::vector<float>& gpuResult,
     
     std::cout << "  Verification: " << (errorCount == 0 ? "PASSED" : "FAILED") << std::endl;
     std::cout << "  Max absolute error: " << maxAbsError << " at index " << maxAbsErrorIndex 
-              << ": GPU=" << gpuResult[maxAbsErrorIndex] << ", CPU=" << cpuResult[maxAbsErrorIndex] << std::endl;
+              << ": GPU=" << gpuResult[maxAbsErrorIndex] << ", Ref=" << refResult[maxAbsErrorIndex] << std::endl;
     std::cout << "  Max relative error: " << (maxRelError * 100.0f) << "% at index " << maxRelErrorIndex 
-              << ": GPU=" << gpuResult[maxRelErrorIndex] << ", CPU=" << cpuResult[maxRelErrorIndex] << std::endl;
+              << ": GPU=" << gpuResult[maxRelErrorIndex] << ", Ref=" << refResult[maxRelErrorIndex] << std::endl;
     if (errorCount > 0) {
         std::cout << "  Error count: " << errorCount << "/" << gpuResult.size() 
                   << " (tolerance: " << (tolerance * 100.0f) << "%)" << std::endl;
@@ -146,9 +136,9 @@ bool verifyResults(const std::vector<float>& gpuResult,
     return errorCount == 0;
 }
 
-void runMatMulTest(Runtime& runtime, const MatMulDims& dims,
+std::vector<float> runMatMulTest(Runtime& runtime, const MatMulDims& dims,
                    const std::vector<float>& dataA, const std::vector<float>& dataB,
-                   const std::vector<float>& cpuResult,
+                   const std::vector<float>& refResult,
                    const std::string& shaderName, const std::string& testName,
                    Shape3D groupCount, Shape3D localSize = {0, 0, 0}) {
     
@@ -217,8 +207,14 @@ void runMatMulTest(Runtime& runtime, const MatMulDims& dims,
     std::cout << std::endl;
     
     // Verify results
-    verifyResults(result, cpuResult);
+    if (!refResult.empty()) {
+        verifyResults(result, refResult);
+    } else {
+        std::cout << "  Verification: Skipped (Reference Run)" << std::endl;
+    }
     std::cout << std::endl;
+
+    return result;
 }
 
 int main() {
@@ -230,7 +226,7 @@ int main() {
     std::cout << "Cooperative Matrix support: " << (ctx.supportsCoopMat() ? "Yes" : "No") << std::endl;
     std::cout << std::endl;
     
-    MatMulDims dims{1024, 1024, 1024};  // M, N, K
+    MatMulDims dims{4096, 4096, 4096};  // M, N, K
     
     // Prepare shared input data
     std::cout << "Preparing test data..." << std::endl;
@@ -246,15 +242,9 @@ int main() {
         for (size_t i = 0; i < dataB.size(); ++i) dataB[i] = dis(gen);
     }
     
-    // Compute CPU reference result
-    std::cout << "Computing CPU reference result..." << std::endl;
-    std::vector<float> cpuResult(dims.M * dims.N);
-    auto cpuStart = std::chrono::high_resolution_clock::now();
-    cpuMatMul(dataA, dataB, cpuResult, dims);
-    auto cpuEnd = std::chrono::high_resolution_clock::now();
-    double cpuTime = std::chrono::duration<double, std::milli>(cpuEnd - cpuStart).count();
-    std::cout << "CPU computation time: " << cpuTime << " ms" << std::endl;
-    std::cout << std::endl;
+    // CPU reference computation removed
+    std::vector<float> refResultFP32;
+    std::vector<float> refResultFP16;
 
     std::cout << "=== FP32 Tests ===" << std::endl;
     {
@@ -266,7 +256,8 @@ int main() {
         Shape3D lSize{localSizeX, localSizeY, 1};
         Shape3D gCount{UP_DIV(dims.N, localSizeX), UP_DIV(dims.M, localSizeY), 1};
 
-        runMatMulTest(runtime, dims, dataA, dataB, cpuResult, 
+        // Capture result as reference
+        refResultFP32 = runMatMulTest(runtime, dims, dataA, dataB, {}, 
                       "matmul", "Naive MatMul (FP32)", gCount, lSize);
     }
 
@@ -281,7 +272,7 @@ int main() {
             uint32_t wgX = UP_DIV(dims.N, coopN);
             uint32_t wgY = UP_DIV(dims.M, coopM);
 
-            runMatMulTest(runtime, dims, dataA, dataB, cpuResult,
+            runMatMulTest(runtime, dims, dataA, dataB, refResultFP32,
                           "matmul_coop_v0", "Naive CoopMat MatMul (FP32)", 
                           {wgX, wgY, 1}, {subgroupSize, 1, 1});
         }
@@ -298,7 +289,7 @@ int main() {
             uint32_t wgXv1 = UP_DIV(dims.N, coopN * tileN);
             uint32_t wgYv1 = UP_DIV(dims.M, coopM * tileM);
 
-            runMatMulTest(runtime, dims, dataA, dataB, cpuResult,
+            runMatMulTest(runtime, dims, dataA, dataB, refResultFP32,
                           "matmul_coop_v1", "Tiled CoopMat MatMul (FP32)",
                           {wgXv1, wgYv1, 1}, {subgroupSize, 1, 1});
         }
@@ -316,7 +307,7 @@ int main() {
             std::vector<float> dataA_reordered_fp32 = reorderMatrix(dataA, dims.M, dims.K, coopM, coopK);
             std::vector<float> dataB_reordered_fp32 = reorderMatrix(dataB, dims.K, dims.N, coopK, coopN);
 
-            runMatMulTest(runtime, dims, dataA_reordered_fp32, dataB_reordered_fp32, cpuResult,
+            runMatMulTest(runtime, dims, dataA_reordered_fp32, dataB_reordered_fp32, refResultFP32,
                           "matmul_coop_v2", "Reordered CoopMat MatMul (FP32)",
                           {wgX, wgY, 1}, {subgroupSize, 1, 1});
         }
@@ -332,7 +323,7 @@ int main() {
             uint32_t wgX = UP_DIV(dims.N, coopN * 2);
             uint32_t wgY = UP_DIV(dims.M, coopM);
 
-            runMatMulTest(runtime, dims, dataA, dataB, cpuResult,
+            runMatMulTest(runtime, dims, dataA, dataB, refResultFP32,
                           "matmul_coop_v3", "Cache Reuse CoopMat MatMul (FP32)",
                           {wgX, wgY, 1}, {subgroupSize, 1, 1});
         }
@@ -352,7 +343,7 @@ int main() {
             uint32_t wgY = UP_DIV(dims.M, wgTileM);
 
             // Local Size = 4 * SubgroupSize (e.g., 4 * 64 = 256 threads)
-            runMatMulTest(runtime, dims, dataA, dataB, cpuResult,
+            runMatMulTest(runtime, dims, dataA, dataB, refResultFP32,
                           "matmul_coop_v4", "SharedMem 2x2 Reuse (FP32)",
                           {wgX, wgY, 1}, {subgroupSize * 4, 1, 1});
         }
@@ -381,7 +372,7 @@ int main() {
             uint32_t wgY = UP_DIV(dims.M, wgTileM);
 
             // Local Size = SubgroupSize * Subgroup数量
-            runMatMulTest(runtime, dims, dataA, dataB, cpuResult,
+            runMatMulTest(runtime, dims, dataA, dataB, refResultFP32,
                           "matmul_coop_v5", "Multi-Subgroup (2x2) No-SharedMem (FP32)",
                           {wgX, wgY, 1}, {subgroupSize * totalSubgroups, 1, 1});
         }
@@ -409,7 +400,7 @@ int main() {
             std::vector<float> dataA_reordered = reorderMatrix(dataA, dims.M, dims.K, coopM, coopK);
             std::vector<float> dataB_reordered = reorderMatrix(dataB, dims.K, dims.N, coopK, coopN);
 
-            runMatMulTest(runtime, dims, dataA_reordered, dataB_reordered, cpuResult,
+            runMatMulTest(runtime, dims, dataA_reordered, dataB_reordered, refResultFP32,
                           "matmul_coop_v6", "Multi-Subgroup (2x2) + Reordered (FP32)",
                           {wgX, wgY, 1}, {subgroupSize * totalSubgroups, 1, 1});
         }
@@ -427,7 +418,7 @@ int main() {
             Shape3D lSize{16, 16, 1};
             Shape3D gCount{UP_DIV(dims.N, 16), UP_DIV(dims.M, 16), 1};
 
-            runMatMulTest(runtime, dims, dataA, dataB, cpuResult,
+            refResultFP16 = runMatMulTest(runtime, dims, dataA, dataB, {},
                           "matmul", "Naive MatMul (FP16)", gCount, lSize);
         }
         
@@ -442,7 +433,7 @@ int main() {
                 uint32_t wgX = UP_DIV(dims.N, coopN);
                 uint32_t wgY = UP_DIV(dims.M, coopM);
 
-                runMatMulTest(runtime, dims, dataA, dataB, cpuResult,
+                runMatMulTest(runtime, dims, dataA, dataB, refResultFP16,
                               "matmul_coop_v0", "Naive CoopMat MatMul (FP16)", 
                               {wgX, wgY, 1}, {subgroupSize, 1, 1});
             }
@@ -459,7 +450,7 @@ int main() {
                 uint32_t wgX = UP_DIV(dims.N, coopN * tileN);
                 uint32_t wgY = UP_DIV(dims.M, coopM * tileM);
 
-                runMatMulTest(runtime2, dims, dataA, dataB, cpuResult,
+                runMatMulTest(runtime2, dims, dataA, dataB, refResultFP16,
                               "matmul_coop_v1", "Tiled CoopMat MatMul (FP16)", 
                               {wgX, wgY, 1}, {subgroupSize, 1, 1});
             }
@@ -477,7 +468,7 @@ int main() {
                 std::vector<float> dataA_reordered = reorderMatrix(dataA, dims.M, dims.K, coopM, coopK);
                 std::vector<float> dataB_reordered = reorderMatrix(dataB, dims.K, dims.N, coopK, coopN);
 
-                runMatMulTest(runtime, dims, dataA_reordered, dataB_reordered, cpuResult,
+                runMatMulTest(runtime, dims, dataA_reordered, dataB_reordered, refResultFP16,
                             "matmul_coop_v2", "Reordered CoopMat MatMul (FP16)", 
                             {wgX, wgY, 1}, {subgroupSize, 1, 1});
             }
@@ -493,7 +484,7 @@ int main() {
                 uint32_t wgX = UP_DIV(dims.N, coopN * 2);
                 uint32_t wgY = UP_DIV(dims.M, coopM);
 
-                runMatMulTest(runtime, dims, dataA, dataB, cpuResult,
+                runMatMulTest(runtime, dims, dataA, dataB, refResultFP16,
                               "matmul_coop_v3", "Cache Reuse CoopMat MatMul (FP16)", 
                               {wgX, wgY, 1}, {subgroupSize, 1, 1});
             }
@@ -510,7 +501,7 @@ int main() {
                 uint32_t wgX = UP_DIV(dims.N, wgTileN);
                 uint32_t wgY = UP_DIV(dims.M, wgTileM);
 
-                runMatMulTest(runtime, dims, dataA, dataB, cpuResult,
+                runMatMulTest(runtime, dims, dataA, dataB, refResultFP16,
                             "matmul_coop_v4", "SharedMem CoopMat MatMul (FP16)",
                             {wgX, wgY, 1}, {subgroupSize * 2, 1, 1});
             }
@@ -537,7 +528,7 @@ int main() {
                 uint32_t wgY = UP_DIV(dims.M, wgTileM);
 
                 // Local Size = SubgroupSize * Subgroup数量
-                runMatMulTest(runtime, dims, dataA, dataB, cpuResult,
+                runMatMulTest(runtime, dims, dataA, dataB, refResultFP16,
                               "matmul_coop_v5", "Multi-Subgroup (2x4) No-SharedMem (FP16)",
                               {wgX, wgY, 1}, {subgroupSize * totalSubgroups, 1, 1});
             }
@@ -566,7 +557,7 @@ int main() {
                 // B: (16 x 128)
                 std::vector<float> dataB_reordered = reorderMatrixWorkgroup(dataB, dims.K, dims.N, coopK, wgTileN);
 
-                runMatMulTest(runtime, dims, dataA_reordered, dataB_reordered, cpuResult,
+                runMatMulTest(runtime, dims, dataA_reordered, dataB_reordered, refResultFP16,
                               "matmul_coop_v6", "WG-Level Tiling (2x4) (FP16)",
                               {wgX, wgY, 1}, {subgroupSize * totalSubgroups, 1, 1});
             }

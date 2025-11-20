@@ -1,5 +1,6 @@
 #include "Vk_Compute/Runtime.hpp"
 #include <stdexcept>
+#include <iostream>
 
 namespace vkcompute {
 
@@ -105,7 +106,9 @@ void Runtime::inference() {
     VkSubmitInfo submit{VK_STRUCTURE_TYPE_SUBMIT_INFO};
     submit.commandBufferCount = 1;
     submit.pCommandBuffers = &commandBuffer_;
-    if (vkQueueSubmit(ctx_.computeQueue(), 1, &submit, VK_NULL_HANDLE) != VK_SUCCESS) {
+    VkResult result = vkQueueSubmit(ctx_.computeQueue(), 1, &submit, VK_NULL_HANDLE);
+    if (result != VK_SUCCESS) {
+        std::cerr << "vkQueueSubmit failed with error: " << result << std::endl;
         throw std::runtime_error("Failed to submit inference.");
     }
     vkQueueWaitIdle(ctx_.computeQueue());

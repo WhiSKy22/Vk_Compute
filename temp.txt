@@ -230,19 +230,9 @@ Multi-Subgroup (2x4) No-SharedMem (FP16):
   Max relative error: 1.84207% at index 522788: GPU=291, CPU=285.737
   Error count: 7740/1048576 (tolerance: 1%)
 
-WG-Level Tiling (2x4) (FP16):
-  Matrix size: 1024x1024 * 1024x1024
-  Group count: (16, 8, 1)
-  Average time: 0.639052 ms
-  Performance: 1680.21 GFLOPS
-  First 5 results: 289.5 237.25 236.125 267 294.5 
-    Error at index 191: GPU=252.75, CPU=250.12, abs_diff=2.6302, rel_error=1.05158%
-    Error at index 263: GPU=271.5, CPU=274.399, abs_diff=2.89893, rel_error=1.05646%
-    Error at index 652: GPU=321.5, CPU=317.521, abs_diff=3.97922, rel_error=1.25321%
-    Error at index 976: GPU=312.25, CPU=315.422, abs_diff=3.17236, rel_error=1.00575%
-    Error at index 1148: GPU=212.125, CPU=209.628, abs_diff=2.49683, rel_error=1.19107%
-  Verification: FAILED
-  Max absolute error: 5.5509 at index 920527: GPU=319.5, CPU=313.949
-  Max relative error: 1.84207% at index 522788: GPU=291, CPU=285.737
-  Error count: 7740/1048576 (tolerance: 1%)
+我在开发一个Vulkan到通用计算库。
+我想尝试测试出设备的GPU算力。
+你可以基于我的库，帮我写一个demo，测试出设备的GPU的浮点算力峰值吗？
+
+
 
