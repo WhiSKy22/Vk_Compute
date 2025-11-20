@@ -1,0 +1,248 @@
+Compiled ./shaders/glsl/matmul_coop_v0_fp32.comp -> ./shaders/spv/matmul_coop_v0_fp32.spv
+Compiled ./shaders/glsl/add_fp32.comp -> ./shaders/spv/add_fp32.spv
+Compiled ./shaders/glsl/matmul_coop_v4_fp32.comp -> ./shaders/spv/matmul_coop_v4_fp32.spv
+Compiled ./shaders/glsl/matmul_coop_v1_fp16.comp -> ./shaders/spv/matmul_coop_v1_fp16.spv
+Compiled ./shaders/glsl/matmul_coop_v3_fp16.comp -> ./shaders/spv/matmul_coop_v3_fp16.spv
+Compiled ./shaders/glsl/matmul_coop_v1_fp32.comp -> ./shaders/spv/matmul_coop_v1_fp32.spv
+Compiled ./shaders/glsl/mul_fp32.comp -> ./shaders/spv/mul_fp32.spv
+Compiled ./shaders/glsl/mul_fp16.comp -> ./shaders/spv/mul_fp16.spv
+Compiled ./shaders/glsl/matmul_coop_v2_fp32.comp -> ./shaders/spv/matmul_coop_v2_fp32.spv
+Compiled ./shaders/glsl/matmul_fp32.comp -> ./shaders/spv/matmul_fp32.spv
+Compiled ./shaders/glsl/matmul_coop_v2_fp16.comp -> ./shaders/spv/matmul_coop_v2_fp16.spv
+Compiled ./shaders/glsl/matmul_fp16.comp -> ./shaders/spv/matmul_fp16.spv
+Compiled ./shaders/glsl/matmul_coop_v3_fp32.comp -> ./shaders/spv/matmul_coop_v3_fp32.spv
+Compiled ./shaders/glsl/matmul_coop_v4_fp16.comp -> ./shaders/spv/matmul_coop_v4_fp16.spv
+Compiled ./shaders/glsl/matmul_coop_v0_fp16.comp -> ./shaders/spv/matmul_coop_v0_fp16.spv
+Compiled ./shaders/glsl/matmul_coop_v5_fp32.comp -> ./shaders/spv/matmul_coop_v5_fp32.spv
+Compiled ./shaders/glsl/matmul_coop_v6_fp16.comp -> ./shaders/spv/matmul_coop_v6_fp16.spv
+Compiled ./shaders/glsl/add_fp16.comp -> ./shaders/spv/add_fp16.spv
+Compiled ./shaders/glsl/matmul_coop_v6_fp32.comp -> ./shaders/spv/matmul_coop_v6_fp32.spv
+Compiled ./shaders/glsl/matmul_coop_v5_fp16.comp -> ./shaders/spv/matmul_coop_v5_fp16.spv
+Compiled ./shaders/glsl/coopTest/amount_A_fp32.comp -> ./shaders/spv/amount_A_fp32.spv
+Compiled ./shaders/glsl/coopTest/amount_C_fp16.comp -> ./shaders/spv/amount_C_fp16.spv
+Compiled ./shaders/glsl/coopTest/array8_fp32.comp -> ./shaders/spv/array8_fp32.spv
+Compiled ./shaders/glsl/coopTest/amount_A_fp16.comp -> ./shaders/spv/amount_A_fp16.spv
+Compiled ./shaders/glsl/coopTest/array2_fp32.comp -> ./shaders/spv/array2_fp32.spv
+Compiled ./shaders/glsl/coopTest/array2d33_fp32.comp -> ./shaders/spv/array2d33_fp32.spv
+Compiled ./shaders/glsl/coopTest/amount_B_fp32.comp -> ./shaders/spv/amount_B_fp32.spv
+Compiled ./shaders/glsl/coopTest/array2d44_fp32.comp -> ./shaders/spv/array2d44_fp32.spv
+Compiled ./shaders/glsl/coopTest/amount_B_fp16.comp -> ./shaders/spv/amount_B_fp16.spv
+Compiled ./shaders/glsl/coopTest/amount_C_fp32.comp -> ./shaders/spv/amount_C_fp32.spv
+Compiled ./shaders/glsl/coopTest/single_fp32.comp -> ./shaders/spv/single_fp32.spv
+Compiled ./shaders/glsl/coopTest/array4_fp32.comp -> ./shaders/spv/array4_fp32.spv
+Compiled ./shaders/glsl/coopTest/array2d22_fp32.comp -> ./shaders/spv/array2d22_fp32.spv
+-- Using VULKAN_SDK include: /mnt/2Tpartition/huaiqian/VULKAN_SDK/1.4.328.1/x86_64/include
+-- Configuring done (0.0s)
+-- Generating done (0.0s)
+-- Build files have been written to: /mnt/2Tpartition/huaiqian/VK_Demo/Build_Android
+[ 50%] Built target Vk_Compute
+[ 66%] Built target MatMul
+[ 83%] Built target Simple
+[100%] Built target CoopTest
+/mnt/2Tpartition/huaiqian/VK_Demo
+Build_Android/Simple: 1 file pushed. 166.6 MB/s (6432984 bytes in 0.037s)
+Build_Android/MatMul: 1 file pushed. 214.1 MB/s (6533752 bytes in 0.029s)
+Build_Android/CoopTest: 1 file pushed. 240.5 MB/s (6440176 bytes in 0.026s)
+Build_Android/libVk_Compute.a: 1 file pushed. 249.2 MB/s (3416746 bytes in 0.013s)
+4 files pushed. 205.0 MB/s (22823658 bytes in 0.106s)
+shaders/glsl/: 33 files pushed. 0.8 MB/s (60362 bytes in 0.073s)
+shaders/spv/: 34 files pushed. 1.6 MB/s (132688 bytes in 0.080s)
+67 files pushed. 1.2 MB/s (193050 bytes in 0.155s)
+=== Device Capabilities ===
+FP16 support: Yes
+Cooperative Matrix support: Yes
+
+Preparing test data...
+Computing CPU reference result...
+CPU computation time: 2771.16 ms
+
+=== FP32 Tests ===
+Naive MatMul (FP32):
+  Matrix size: 1024x1024 * 1024x1024
+  Group count: (64, 64, 1)
+  Average time: 5.90403 ms
+  Performance: 181.866 GFLOPS
+  First 5 results: 288.561 236.115 236.68 266.233 292.572 
+  Verification: PASSED
+  Max absolute error: 0.000152588 at index 198338: GPU=279.962, CPU=279.962
+  Max relative error: 5.49603e-05% at index 664770: GPU=194.343, CPU=194.343
+
+Naive CoopMat MatMul (FP32):
+  Matrix size: 1024x1024 * 1024x1024
+  Group count: (16, 16, 1)
+  Average time: 1.70312 ms
+  Performance: 630.454 GFLOPS
+  First 5 results: 288.561 236.115 236.68 266.233 292.572 
+  Verification: PASSED
+  Max absolute error: 0.000152588 at index 198338: GPU=279.962, CPU=279.962
+  Max relative error: 5.49603e-05% at index 664770: GPU=194.343, CPU=194.343
+
+Reordered CoopMat MatMul (FP32):
+  Matrix size: 1024x1024 * 1024x1024
+  Group count: (16, 16, 1)
+  Average time: 1.15778 ms
+  Performance: 927.413 GFLOPS
+  First 5 results: 288.561 236.115 236.68 266.233 292.572 
+  Verification: PASSED
+  Max absolute error: 0.000152588 at index 198338: GPU=279.962, CPU=279.962
+  Max relative error: 5.49603e-05% at index 664770: GPU=194.343, CPU=194.343
+
+Cache Reuse CoopMat MatMul (FP32):
+  Matrix size: 1024x1024 * 1024x1024
+  Group count: (8, 16, 1)
+  Average time: 2.08721 ms
+  Performance: 514.439 GFLOPS
+  First 5 results: 288.561 236.115 236.68 266.233 292.572 
+  Verification: PASSED
+  Max absolute error: 0.000152588 at index 198338: GPU=279.962, CPU=279.962
+  Max relative error: 5.49603e-05% at index 664770: GPU=194.343, CPU=194.343
+
+SharedMem 2x2 Reuse (FP32):
+  Matrix size: 1024x1024 * 1024x1024
+  Group count: (8, 8, 1)
+  Average time: 1.44248 ms
+  Performance: 744.37 GFLOPS
+  First 5 results: 258.654 237.226 212.489 276.74 257.897 
+    Error at index 0: GPU=258.654, CPU=288.561, abs_diff=29.908, rel_error=10.3645%
+    Error at index 2: GPU=212.489, CPU=236.68, abs_diff=24.191, rel_error=10.221%
+    Error at index 3: GPU=276.74, CPU=266.233, abs_diff=10.5064, rel_error=3.94633%
+    Error at index 4: GPU=257.897, CPU=292.572, abs_diff=34.6752, rel_error=11.8519%
+    Error at index 5: GPU=312.188, CPU=289.158, abs_diff=23.0307, rel_error=7.96476%
+  Verification: FAILED
+  Max absolute error: 85.5408 at index 855354: GPU=171.189, CPU=256.73
+  Max relative error: 43.7609% at index 231734: GPU=221.002, CPU=153.729
+  Error count: 915525/1048576 (tolerance: 1%)
+
+Multi-Subgroup (2x2) No-SharedMem (FP32):
+  Matrix size: 1024x1024 * 1024x1024
+  Group count: (8, 4, 1)
+  Average time: 1.37154 ms
+  Performance: 782.872 GFLOPS
+  First 5 results: 288.561 236.115 236.68 266.233 292.572 
+  Verification: PASSED
+  Max absolute error: 0.000152588 at index 198338: GPU=279.962, CPU=279.962
+  Max relative error: 5.49603e-05% at index 664770: GPU=194.343, CPU=194.343
+
+Multi-Subgroup (2x2) + Reordered (FP32):
+  Matrix size: 1024x1024 * 1024x1024
+  Group count: (8, 8, 1)
+  Average time: 1.17043 ms
+  Performance: 917.393 GFLOPS
+  First 5 results: 288.561 236.115 236.68 266.233 292.572 
+  Verification: PASSED
+  Max absolute error: 0.000152588 at index 198338: GPU=279.962, CPU=279.962
+  Max relative error: 5.49603e-05% at index 664770: GPU=194.343, CPU=194.343
+
+=== FP16 Tests ===
+Naive MatMul (FP16):
+  Matrix size: 1024x1024 * 1024x1024
+  Group count: (64, 64, 1)
+  Average time: 11.7798 ms
+  Performance: 91.1514 GFLOPS
+  First 5 results: 289.5 237.25 236.125 267 294.5 
+    Error at index 191: GPU=252.75, CPU=250.12, abs_diff=2.6302, rel_error=1.05158%
+    Error at index 263: GPU=271.5, CPU=274.399, abs_diff=2.89893, rel_error=1.05646%
+    Error at index 652: GPU=321.5, CPU=317.521, abs_diff=3.97922, rel_error=1.25321%
+    Error at index 976: GPU=312.25, CPU=315.422, abs_diff=3.17236, rel_error=1.00575%
+    Error at index 1148: GPU=212.125, CPU=209.628, abs_diff=2.49683, rel_error=1.19107%
+  Verification: FAILED
+  Max absolute error: 5.5509 at index 920527: GPU=319.5, CPU=313.949
+  Max relative error: 1.84207% at index 522788: GPU=291, CPU=285.737
+  Error count: 7740/1048576 (tolerance: 1%)
+
+Naive CoopMat MatMul (FP16):
+  Matrix size: 1024x1024 * 1024x1024
+  Group count: (64, 16, 1)
+  Average time: 1.10754 ms
+  Performance: 969.482 GFLOPS
+  First 5 results: 289.5 237.25 236.125 267 294.5 
+    Error at index 191: GPU=252.75, CPU=250.12, abs_diff=2.6302, rel_error=1.05158%
+    Error at index 263: GPU=271.5, CPU=274.399, abs_diff=2.89893, rel_error=1.05646%
+    Error at index 652: GPU=321.5, CPU=317.521, abs_diff=3.97922, rel_error=1.25321%
+    Error at index 976: GPU=312.25, CPU=315.422, abs_diff=3.17236, rel_error=1.00575%
+    Error at index 1148: GPU=212.125, CPU=209.628, abs_diff=2.49683, rel_error=1.19107%
+  Verification: FAILED
+  Max absolute error: 5.5509 at index 920527: GPU=319.5, CPU=313.949
+  Max relative error: 1.84207% at index 522788: GPU=291, CPU=285.737
+  Error count: 7740/1048576 (tolerance: 1%)
+
+Reordered CoopMat MatMul (FP16):
+  Matrix size: 1024x1024 * 1024x1024
+  Group count: (16, 16, 1)
+  Average time: 0.635068 ms
+  Performance: 1690.75 GFLOPS
+  First 5 results: 289.5 237.25 236.125 267 294.5 
+    Error at index 191: GPU=252.75, CPU=250.12, abs_diff=2.6302, rel_error=1.05158%
+    Error at index 263: GPU=271.5, CPU=274.399, abs_diff=2.89893, rel_error=1.05646%
+    Error at index 652: GPU=321.5, CPU=317.521, abs_diff=3.97922, rel_error=1.25321%
+    Error at index 976: GPU=312.25, CPU=315.422, abs_diff=3.17236, rel_error=1.00575%
+    Error at index 1148: GPU=212.125, CPU=209.628, abs_diff=2.49683, rel_error=1.19107%
+  Verification: FAILED
+  Max absolute error: 5.5509 at index 920527: GPU=319.5, CPU=313.949
+  Max relative error: 1.84207% at index 522788: GPU=291, CPU=285.737
+  Error count: 7740/1048576 (tolerance: 1%)
+
+Cache Reuse CoopMat MatMul (FP16):
+  Matrix size: 1024x1024 * 1024x1024
+  Group count: (8, 16, 1)
+  Average time: 0.993234 ms
+  Performance: 1081.06 GFLOPS
+  First 5 results: 289.5 237.25 236.125 267 294.5 
+    Error at index 191: GPU=252.75, CPU=250.12, abs_diff=2.6302, rel_error=1.05158%
+    Error at index 263: GPU=271.5, CPU=274.399, abs_diff=2.89893, rel_error=1.05646%
+    Error at index 652: GPU=321.5, CPU=317.521, abs_diff=3.97922, rel_error=1.25321%
+    Error at index 976: GPU=312.25, CPU=315.422, abs_diff=3.17236, rel_error=1.00575%
+    Error at index 1148: GPU=212.125, CPU=209.628, abs_diff=2.49683, rel_error=1.19107%
+  Verification: FAILED
+  Max absolute error: 5.5509 at index 920527: GPU=319.5, CPU=313.949
+  Max relative error: 1.84207% at index 522788: GPU=291, CPU=285.737
+  Error count: 7740/1048576 (tolerance: 1%)
+
+SharedMem CoopMat MatMul (FP16):
+  Matrix size: 1024x1024 * 1024x1024
+  Group count: (8, 16, 1)
+  Average time: 1.83061 ms
+  Performance: 586.547 GFLOPS
+  First 5 results: 289.5 237.25 236.125 267 294.5 
+    Error at index 191: GPU=252.75, CPU=250.12, abs_diff=2.6302, rel_error=1.05158%
+    Error at index 263: GPU=271.5, CPU=274.399, abs_diff=2.89893, rel_error=1.05646%
+    Error at index 652: GPU=321.5, CPU=317.521, abs_diff=3.97922, rel_error=1.25321%
+    Error at index 976: GPU=312.25, CPU=315.422, abs_diff=3.17236, rel_error=1.00575%
+    Error at index 1148: GPU=212.125, CPU=209.628, abs_diff=2.49683, rel_error=1.19107%
+  Verification: FAILED
+  Max absolute error: 5.5509 at index 920527: GPU=319.5, CPU=313.949
+  Max relative error: 1.84207% at index 522788: GPU=291, CPU=285.737
+  Error count: 7740/1048576 (tolerance: 1%)
+
+Multi-Subgroup (2x4) No-SharedMem (FP16):
+  Matrix size: 1024x1024 * 1024x1024
+  Group count: (4, 4, 1)
+  Average time: 0.768995 ms
+  Performance: 1396.29 GFLOPS
+  First 5 results: 289.5 237.25 236.125 267 294.5 
+    Error at index 191: GPU=252.75, CPU=250.12, abs_diff=2.6302, rel_error=1.05158%
+    Error at index 263: GPU=271.5, CPU=274.399, abs_diff=2.89893, rel_error=1.05646%
+    Error at index 652: GPU=321.5, CPU=317.521, abs_diff=3.97922, rel_error=1.25321%
+    Error at index 976: GPU=312.25, CPU=315.422, abs_diff=3.17236, rel_error=1.00575%
+    Error at index 1148: GPU=212.125, CPU=209.628, abs_diff=2.49683, rel_error=1.19107%
+  Verification: FAILED
+  Max absolute error: 5.5509 at index 920527: GPU=319.5, CPU=313.949
+  Max relative error: 1.84207% at index 522788: GPU=291, CPU=285.737
+  Error count: 7740/1048576 (tolerance: 1%)
+
+WG-Level Tiling (2x4) (FP16):
+  Matrix size: 1024x1024 * 1024x1024
+  Group count: (16, 8, 1)
+  Average time: 0.639052 ms
+  Performance: 1680.21 GFLOPS
+  First 5 results: 289.5 237.25 236.125 267 294.5 
+    Error at index 191: GPU=252.75, CPU=250.12, abs_diff=2.6302, rel_error=1.05158%
+    Error at index 263: GPU=271.5, CPU=274.399, abs_diff=2.89893, rel_error=1.05646%
+    Error at index 652: GPU=321.5, CPU=317.521, abs_diff=3.97922, rel_error=1.25321%
+    Error at index 976: GPU=312.25, CPU=315.422, abs_diff=3.17236, rel_error=1.00575%
+    Error at index 1148: GPU=212.125, CPU=209.628, abs_diff=2.49683, rel_error=1.19107%
+  Verification: FAILED
+  Max absolute error: 5.5509 at index 920527: GPU=319.5, CPU=313.949
+  Max relative error: 1.84207% at index 522788: GPU=291, CPU=285.737
+  Error count: 7740/1048576 (tolerance: 1%)
+

@@ -54,6 +54,39 @@ std::vector<T> reorderMatrix(const std::vector<T>& src, uint32_t M, uint32_t K, 
     return dst;
 }
 
+template<typename T>
+std::vector<T> reorderMatrixWorkgroup(const std::vector<T>& src, uint32_t M, uint32_t K, uint32_t TM, uint32_t TK) {
+    std::vector<T> dst(src.size());
+    uint32_t tilesM = (M + TM - 1) / TM;
+    uint32_t tilesK = (K + TK - 1) / TK;
+    
+    uint32_t dstOffset = 0;
+    
+    for (uint32_t tm = 0; tm < tilesM; ++tm) {
+        for (uint32_t tk = 0; tk < tilesK; ++tk) {
+            // Copy block [tm*TM : (tm+1)*TM, tk*TK : (tk+1)*TK]
+            for (uint32_t i = 0; i < TM; ++i) {
+                uint32_t row = tm * TM + i;
+                if (row >= M) {
+                    // Padding with zeros
+                    for (uint32_t j = 0; j < TK; ++j) dst[dstOffset++] = 0;
+                    continue;
+                }
+                
+                for (uint32_t j = 0; j < TK; ++j) {
+                    uint32_t col = tk * TK + j;
+                    if (col < K) {
+                        dst[dstOffset++] = src[row * K + col];
+                    } else {
+                        dst[dstOffset++] = 0;
+                    }
+                }
+            }
+        }
+    }
+    return dst;
+}
+
 // Verify GPU results against CPU reference
 bool verifyResults(const std::vector<float>& gpuResult, 
                    const std::vector<float>& cpuResult,
@@ -352,6 +385,34 @@ int main() {
                           "matmul_coop_v5", "Multi-Subgroup (2x2) No-SharedMem (FP32)",
                           {wgX, wgY, 1}, {subgroupSize * totalSubgroups, 1, 1});
         }
+
+        if (true)
+        {
+            Runtime runtime(ctx);
+            runtime.setPrecision(Precision::FP32);
+
+            uint32_t subgroupsX = 2;
+            uint32_t subgroupsY = 2;
+            uint32_t totalSubgroups = subgroupsX * subgroupsY;
+            
+            uint32_t coopM = 64;
+            uint32_t coopN = 64;
+            uint32_t coopK = 8;
+            
+            uint32_t wgTileM = subgroupsY * coopM; // 128
+            uint32_t wgTileN = subgroupsX * coopN; // 128
+            
+            uint32_t wgX = UP_DIV(dims.N, wgTileN);
+            uint32_t wgY = UP_DIV(dims.M, wgTileM);
+
+            // 数据重排
+            std::vector<float> dataA_reordered = reorderMatrix(dataA, dims.M, dims.K, coopM, coopK);
+            std::vector<float> dataB_reordered = reorderMatrix(dataB, dims.K, dims.N, coopK, coopN);
+
+            runMatMulTest(runtime, dims, dataA_reordered, dataB_reordered, cpuResult,
+                          "matmul_coop_v6", "Multi-Subgroup (2x2) + Reordered (FP32)",
+                          {wgX, wgY, 1}, {subgroupSize * totalSubgroups, 1, 1});
+        }
     } else {
         std::cout << "Cooperative Matrix not supported, skipping CoopMat tests." << std::endl;
     }
@@ -478,6 +539,35 @@ int main() {
                 // Local Size = SubgroupSize * Subgroup数量
                 runMatMulTest(runtime, dims, dataA, dataB, cpuResult,
                               "matmul_coop_v5", "Multi-Subgroup (2x4) No-SharedMem (FP16)",
+                              {wgX, wgY, 1}, {subgroupSize * totalSubgroups, 1, 1});
+            }
+
+            if (true)
+            {
+                Runtime runtime(ctx);
+                runtime.setPrecision(Precision::FP16);
+
+                uint32_t subgroupsX = 1;
+                uint32_t subgroupsY = 2;
+                uint32_t totalSubgroups = subgroupsX * subgroupsY;
+                
+                uint32_t coopM = 64;
+                uint32_t coopN = 64;
+                uint32_t coopK = 16; 
+                
+                uint32_t wgTileM = subgroupsY * coopM; // 256
+                uint32_t wgTileN = subgroupsX * coopN; // 128
+                
+                uint32_t wgX = UP_DIV(dims.N, wgTileN);
+                uint32_t wgY = UP_DIV(dims.M, wgTileM);
+
+                // A: (256 x 16)
+                std::vector<float> dataA_reordered = reorderMatrixWorkgroup(dataA, dims.M, dims.K, wgTileM, coopK);
+                // B: (16 x 128)
+                std::vector<float> dataB_reordered = reorderMatrixWorkgroup(dataB, dims.K, dims.N, coopK, wgTileN);
+
+                runMatMulTest(runtime, dims, dataA_reordered, dataB_reordered, cpuResult,
+                              "matmul_coop_v6", "WG-Level Tiling (2x4) (FP16)",
                               {wgX, wgY, 1}, {subgroupSize * totalSubgroups, 1, 1});
             }
         } else {

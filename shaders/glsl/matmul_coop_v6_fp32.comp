@@ -1,0 +1,85 @@
+#version 450
+#extension GL_KHR_cooperative_matrix : require
+#extension GL_KHR_memory_scope_semantics : require
+#extension GL_KHR_shader_subgroup_basic : require
+
+layout(local_size_x_id = 0, local_size_y = 1, local_size_z = 1) in;
+
+layout(binding = 0) readonly buffer MatrixA {
+    float A[]; // Reordered Block Layout
+};
+
+layout(binding = 1) readonly buffer MatrixB {
+    float B[]; // Reordered Block Layout
+};
+
+layout(binding = 2) writeonly buffer MatrixC {
+    float C[]; // Standard Row-Major Layout
+};
+
+layout(push_constant) uniform PushConstants {
+    uint M;
+    uint N;
+    uint K;
+} pc;
+
+const uint COOP_M = 64;
+const uint COOP_N = 64;
+const uint COOP_K = 8;
+
+// 配置：每个Workgroup包含 2x2 个Subgroup
+const uint SG_PER_ROW = 2; 
+const uint SG_PER_COL = 2; 
+
+void main() {
+    // 1. Subgroup ID 映射
+    uint sgID = gl_SubgroupID;
+    if (sgID >= SG_PER_ROW * SG_PER_COL) return;
+
+    uint sgRow = sgID / SG_PER_ROW;
+    uint sgCol = sgID % SG_PER_ROW;
+
+    // 2. 计算全局 Tile 坐标 (Grid of 64x64 tiles)
+    uint globalTileRow = gl_WorkGroupID.y * SG_PER_COL + sgRow;
+    uint globalTileCol = gl_WorkGroupID.x * SG_PER_ROW + sgCol;
+
+    // 3. 边界检查
+    if (globalTileRow * COOP_M >= pc.M || globalTileCol * COOP_N >= pc.N) {
+        return;
+    }
+
+    coopmat<float, gl_ScopeSubgroup, COOP_M, COOP_K, gl_MatrixUseA> matA;
+    coopmat<float, gl_ScopeSubgroup, COOP_K, COOP_N, gl_MatrixUseB> matB;
+    coopmat<float, gl_ScopeSubgroup, COOP_M, COOP_N, gl_MatrixUseAccumulator> matC;
+
+    matC = coopmat<float, gl_ScopeSubgroup, COOP_M, COOP_N, gl_MatrixUseAccumulator>(0.0);
+
+    // 计算 Grid 维度 (用于 Block Layout 的索引计算)
+    uint tilesK = (pc.K + COOP_K - 1) / COOP_K;
+    uint tilesN = (pc.N + COOP_N - 1) / COOP_N; // B矩阵的Block行宽
+
+    // 4. K 维循环
+    for (uint t = 0; t < tilesK; ++t) {
+        // 加载 A (Reordered): 
+        // A 被重排为 (M/64) x (K/8) 个块，每个块大小 64x8
+        // 当前块索引: (globalTileRow, t)
+        uint tileIdxA = globalTileRow * tilesK + t;
+        uint offsetA = tileIdxA * (COOP_M * COOP_K);
+        // Stride 变为 COOP_K，因为数据在块内是连续紧密的
+        coopMatLoad(matA, A, offsetA, COOP_K, gl_CooperativeMatrixLayoutRowMajor);
+
+        // 加载 B (Reordered):
+        // B 被重排为 (K/8) x (N/64) 个块，每个块大小 8x64
+        // 当前块索引: (t, globalTileCol)
+        uint tileIdxB = t * tilesN + globalTileCol;
+        uint offsetB = tileIdxB * (COOP_K * COOP_N);
+        // Stride 变为 COOP_N
+        coopMatLoad(matB, B, offsetB, COOP_N, gl_CooperativeMatrixLayoutRowMajor);
+
+        matC = coopMatMulAdd(matA, matB, matC);
+    }
+
+    // 5. 存储结果 (Standard Layout)
+    // C 仍然是标准的 Row-Major，Stride 为 pc.N
+    coopMatStore(matC, C, globalTileRow * COOP_M * pc.N + globalTileCol * COOP_N, pc.N, gl_CooperativeMatrixLayoutRowMajor);
+}
