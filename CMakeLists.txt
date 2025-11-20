@@ -27,15 +27,10 @@ else()
     target_link_libraries(Vk_Compute PUBLIC Vulkan::Vulkan)
 endif()
 
-add_executable(Simple demo/Simple.cpp)
-target_link_libraries(Simple PRIVATE Vk_Compute)
-
-add_executable(MatMul demo/MatMul.cpp)
-target_link_libraries(MatMul PRIVATE Vk_Compute)
-
-add_executable(CoopTest demo/CoopTest.cpp)
-target_link_libraries(CoopTest PRIVATE Vk_Compute)
-
-add_executable(Peak demo/Peak.cpp)
-target_link_libraries(Peak PRIVATE Vk_Compute)
-
+file(GLOB DEMO_FILES demo/*.cpp)
+foreach(file IN LISTS DEMO_FILES)
+    get_filename_component(name ${file} NAME_WE)
+    add_executable(${name} ${file})
+    target_link_libraries(${name} PRIVATE Vk_Compute)
+    set_target_properties(${name} PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/demo)
+endforeach()

@@ -1,0 +1,36 @@
+#version 450
+// 修正：使用标准的 ID 0, 1, 2 对应 local_size_x, y, z
+// 这样 C++ 端 opSpec.localSize 才能正确控制线程数
+layout(local_size_x_id = 0, local_size_y_id = 1, local_size_z_id = 2) in;
+
+// 特化常量 ID 3: Shared Memory 大小
+layout(constant_id = 3) const uint SHARED_MEM_SIZE = 1;
+
+layout(std430, binding = 0) buffer InBuf { float dummy[]; };
+layout(std430, binding = 1) buffer OutBuf { float out_data[]; };
+
+shared float s_data[SHARED_MEM_SIZE];
+
+void main() {
+    uint tid = gl_LocalInvocationID.x;
+
+    if (tid < SHARED_MEM_SIZE) {
+        s_data[tid] = float(tid);
+    }
+
+    memoryBarrierShared();
+    barrier();
+
+    for (uint stride = SHARED_MEM_SIZE / 2; stride > 0; stride >>= 1) {
+        if (tid < stride) {
+            s_data[tid] += s_data[tid + stride];
+        }
+        memoryBarrierShared();
+        barrier();
+    }
+
+    if (tid == 0) {
+        out_data[0] = float(SHARED_MEM_SIZE);
+        out_data[1] = s_data[0];
+    }
+}
