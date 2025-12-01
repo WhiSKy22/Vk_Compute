@@ -77,65 +77,6 @@ std::vector<T> reorderMatrixWorkgroup(const std::vector<T>& src, uint32_t M, uin
     return dst;
 }
 
-// Verify GPU results against Reference
-bool verifyResults(const std::vector<float>& gpuResult, 
-                   const std::vector<float>& refResult,
-                   float tolerance = 1e-2f) {
-    if (gpuResult.size() != refResult.size()) {
-        return false;
-    }
-    
-    float maxAbsError = 0.0f;
-    float maxRelError = 0.0f;
-    size_t maxAbsErrorIndex = 0;
-    size_t maxRelErrorIndex = 0;
-    size_t errorCount = 0;
-    
-    for (size_t i = 0; i < gpuResult.size(); ++i) {
-        float absError = std::abs(gpuResult[i] - refResult[i]);
-        float relError = 0.0f;
-        
-        // Calculate relative error
-        // Use absolute error when reference value is near zero to avoid division by zero
-        if (std::abs(refResult[i]) > 1e-10f) {
-            relError = absError / std::abs(refResult[i]);
-        } else {
-            relError = absError;
-        }
-        
-        if (absError > maxAbsError) {
-            maxAbsError = absError;
-            maxAbsErrorIndex = i;
-        }
-        if (relError > maxRelError) {
-            maxRelError = relError;
-            maxRelErrorIndex = i;
-        }
-        
-        if (relError > tolerance) {
-            errorCount++;
-            if (errorCount <= 5) {  // Print first 5 errors
-                std::cout << "    Error at index " << i << ": GPU=" 
-                          << gpuResult[i] << ", Ref=" << refResult[i] 
-                          << ", abs_diff=" << absError 
-                          << ", rel_error=" << (relError * 100.0f) << "%" << std::endl;
-            }
-        }
-    }
-    
-    std::cout << "  Verification: " << (errorCount == 0 ? "PASSED" : "FAILED") << std::endl;
-    std::cout << "  Max absolute error: " << maxAbsError << " at index " << maxAbsErrorIndex 
-              << ": GPU=" << gpuResult[maxAbsErrorIndex] << ", Ref=" << refResult[maxAbsErrorIndex] << std::endl;
-    std::cout << "  Max relative error: " << (maxRelError * 100.0f) << "% at index " << maxRelErrorIndex 
-              << ": GPU=" << gpuResult[maxRelErrorIndex] << ", Ref=" << refResult[maxRelErrorIndex] << std::endl;
-    if (errorCount > 0) {
-        std::cout << "  Error count: " << errorCount << "/" << gpuResult.size() 
-                  << " (tolerance: " << (tolerance * 100.0f) << "%)" << std::endl;
-    }
-    
-    return errorCount == 0;
-}
-
 std::vector<float> runMatMulTest(Runtime& runtime, const MatMulDims& dims,
                    const std::vector<float>& dataA, const std::vector<float>& dataB,
                    const std::vector<float>& refResult,
@@ -208,7 +149,12 @@ std::vector<float> runMatMulTest(Runtime& runtime, const MatMulDims& dims,
     
     // Verify results
     if (!refResult.empty()) {
-        verifyResults(result, refResult);
+        if (result.size() == refResult.size()) {
+            verifyFloatResult(result.data(), refResult.data(), result.size());
+        } else {
+            std::cerr << "Verification skipped: Size mismatch (GPU: " << result.size() 
+                      << ", Ref: " << refResult.size() << ")" << std::endl;
+        }
     } else {
         std::cout << "  Verification: Skipped (Reference Run)" << std::endl;
     }

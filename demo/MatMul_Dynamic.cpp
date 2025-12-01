@@ -10,6 +10,12 @@
 
 using namespace vkcompute;
 
+struct MatMulDims {
+    uint32_t M;
+    uint32_t N;
+    uint32_t K;
+};
+
 // Align value to the nearest multiple of alignment
 uint32_t alignTo(uint32_t value, uint32_t alignment) {
     return (value + alignment - 1) / alignment * alignment;
@@ -194,16 +200,57 @@ int main() {
         runtime.loadOutput(*tensorC, resultPadded.data(), resultPadded.size() * sizeof(float));
         
         std::vector<float> result = unpadMatrix(resultPadded, M, N, padM, padN);
-        
-        float ref = 0.0f;
-        for(int k=0; k<K; ++k) ref += hostA[k] * hostB[k * N];
-        
-        std::cout << "Verification (C[0,0]): GPU=" << result[0] << ", CPU_Ref=" << ref << std::endl;
-        if (std::abs(result[0] - ref) / (std::abs(ref) + 1e-5) > 0.05) {
-            std::cout << "WARNING: Result mismatch likely!" << std::endl;
-        } else {
-            std::cout << "Verification Passed (Spot Check)." << std::endl;
+
+        // Calculate reference using Naive FP32 Shader on GPU
+        std::cout << "Computing Reference using Naive FP16 Shader..." << std::endl;
+        std::vector<float> refResult(M * N);
+        {
+            // Create a temporary runtime for reference calculation
+            Runtime refRuntime(ctx);
+            refRuntime.setPrecision(Precision::FP16);
+
+            TensorSpec specA{"Ref_A", TensorScalarType::Float32, {M, K}, TensorUsage::Input};
+            TensorSpec specB{"Ref_B", TensorScalarType::Float32, {K, N}, TensorUsage::Input};
+            TensorSpec specC{"Ref_C", TensorScalarType::Float32, {M, N}, TensorUsage::Output};
+
+            Tensor* tA = refRuntime.createTensor(specA);
+            Tensor* tB = refRuntime.createTensor(specB);
+            Tensor* tC = refRuntime.createTensor(specC);
+
+            refRuntime.loadInput(*tA, hostA.data(), hostA.size() * sizeof(float));
+            refRuntime.loadInput(*tB, hostB.data(), hostB.size() * sizeof(float));
+
+            MatMulDims dims{M, N, K};
+            std::vector<uint8_t> pc(sizeof(dims));
+            std::memcpy(pc.data(), &dims, sizeof(dims));
+
+            uint32_t localX = 16;
+            uint32_t localY = 16;
+            
+            ComputeOpSpec refOpSpec{
+                "ref_matmul",
+                "shaders/spv",
+                "matmul", // Uses the standard naive matmul shader
+                {tA, tB},
+                {tC},
+                {UP_DIV(N, localX), UP_DIV(M, localY), 1},
+                pc,
+                {localX, localY, 1}
+            };
+
+            ComputeOp* refOp = refRuntime.createOp(refOpSpec);
+            
+            refRuntime.beginRecord();
+            refRuntime.enqueue(refOp);
+            refRuntime.endRecord();
+
+            refRuntime.inference(); 
+
+            refRuntime.loadOutput(*tC, refResult.data(), refResult.size() * sizeof(float));
         }
+
+        // Verify results (FP16 vs FP32 reference, using 5% tolerance)
+        verifyFloatResult(result.data(), refResult.data(), result.size(), 0.05f);
 
     } catch (const std::exception& e) {
         std::cerr << "Error: " << e.what() << std::endl;

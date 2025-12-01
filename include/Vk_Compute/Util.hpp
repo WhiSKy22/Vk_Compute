@@ -8,4 +8,8 @@
 namespace vkcompute {
 enum class Precision { FP32, FP16 };
 void printApiVersion(uint32_t apiVersion);
+bool verifyFloatResult(const float* gpuResult,
+                   const float* refResult,
+                   size_t count,
+                   float tolerance = 1e-2f);
 } // namespace vkcompute
