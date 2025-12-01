@@ -14,6 +14,13 @@ for root, _, files in os.walk(SHADER_DIR):
             base_name, _ = os.path.splitext(file)
             out_name = base_name + ".spv"
             out_path = os.path.join(OUT_DIR, out_name)
+
+            if os.path.exists(out_path):
+                src_mtime = os.path.getmtime(shader_path)
+                dst_mtime = os.path.getmtime(out_path)
+                if src_mtime <= dst_mtime:
+                    continue
+
             result = subprocess.run(
                 ["glslangValidator", "-V", shader_path, "--target-env", "vulkan1.2", "-o", out_path],
                 capture_output=True, text=True

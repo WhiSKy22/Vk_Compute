@@ -21,9 +21,6 @@ void runPeakFlopsTest(const VkContext& ctx, Precision precision, bool useVector)
     std::cout << "------------------------------------------------" << std::endl;
     std::cout << "Running Peak FLOPS Benchmark (" << precisionStr << " - " << typeStr << ")" << std::endl;
 
-    // 我按照你的方式修改后，我发现，runPeakFlopsTest这个函数中计算出的flops相对于localSize线性增长，但这完全不合理
-    // 而对于runPeakFlopsCoopTest来说，测算出来的性能则是正常的
-    // 请你帮助我分析一下原因
     uint32_t localSize = 128;
     uint32_t groupCount = 4096;
     uint32_t totalThreads = groupCount * localSize;
@@ -88,7 +85,6 @@ void runPeakFlopsCoopTest(const VkContext& ctx, Precision precision) {
     // CoopMat 必须使用 subgroup size 作为 local_size_x 的基准
     uint32_t subgroupSize = ctx.getSubgroupSize();
     
-    // [修改] 设置每个 Workgroup 包含的 Subgroup 数量 (例如 4)
     uint32_t subgroupsPerWorkgroup = 4;
     uint32_t localSize = subgroupSize * subgroupsPerWorkgroup;
     
