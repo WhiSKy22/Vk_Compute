@@ -121,7 +121,8 @@ int main() {
 
         // 7. Create Operators
 
-        // --- Op 1: Padding (A_Raw -> A_Padded) ---
+        // --- Op 1: Pad & Pack (A_Raw -> A_Packed) ---
+        // New Shader: pad_pack_matrix_fp16.comp
         struct PadPushConsts {
             uint32_t srcM; uint32_t srcK; uint32_t dstM; uint32_t dstK;
         } padPC = {M, K, padM, padK};
@@ -130,18 +131,19 @@ int main() {
         std::memcpy(padPCData.data(), &padPC, sizeof(padPC));
 
         ComputeOpSpec padOpSpec{
-            "pad_matrix",
+            "pad_pack_matrix",
             "shaders/spv",
-            "pad_matrix", // Maps to pad_matrix_fp16.spv
+            "pad_pack_matrix", // Maps to pad_pack_matrix_fp16.spv
             {tensorA_Raw},     // Input
-            {tensorA_Padded},  // Output
-            {(padK + 15) / 16, (padM + 15) / 16, 1}, // Dispatch size (16x16 local size)
+            {tensorA_Padded},  // Output (Now this contains Packed data)
+            {padK / 16, padM / 64, 1}, // Dispatch: One workgroup per 64x16 tile
             padPCData,
-            {16, 16, 1}
+            {16, 8, 1} // Local Size: 128 threads
         };
         ComputeOp* opPad = runtime.createOp(padOpSpec);
 
-        // --- Op 2: MatMul (A_Padded * B -> C) ---
+        // --- Op 2: MatMul Fully Packed (A_Packed * B_Packed -> C) ---
+        // New Shader: matmul_coop_fully_packed_fp16.comp
         struct MatMulPushConsts {
             uint32_t M; uint32_t N; uint32_t K;
         } mmPC = {padM, padN, padK};
@@ -150,9 +152,9 @@ int main() {
         std::memcpy(mmPCData.data(), &mmPC, sizeof(mmPC));
 
         ComputeOpSpec mmOpSpec{
-            "matmul_hybrid",
+            "matmul_fully_packed",
             "shaders/spv",
-            "matmul_coop_hybrid",
+            "matmul_coop_fully_packed",
             {tensorA_Padded, tensorB},
             {tensorC},
             {padN / 64, padM / 64, 1},
@@ -171,7 +173,7 @@ int main() {
         std::cout << "Warming up..." << std::endl;
         runtime.inference();
 
-        std::cout << "Benchmarking (Padding + MatMul)..." << std::endl;
+        std::cout << "Benchmarking (Pad&Pack + MatMul)..." << std::endl;
         int iterations = 20;
         auto start = std::chrono::high_resolution_clock::now();
         for(int i=0; i<iterations; ++i) {

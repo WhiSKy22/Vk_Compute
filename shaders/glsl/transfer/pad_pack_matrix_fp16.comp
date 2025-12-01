@@ -1,0 +1,65 @@
+#version 450
+#extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
+#extension GL_EXT_shader_16bit_storage : require
+
+// Map workgroup to one 64x16 tile of A
+// Dispatch: (paddedK / 16, paddedM / 64, 1)
+// Local Size: 16x8 = 128 threads.
+// Each thread processes 8 rows to cover the 64 rows of the tile.
+layout(local_size_x = 16, local_size_y = 8, local_size_z = 1) in;
+
+layout(binding = 0) readonly buffer SrcBuffer {
+    float16_t Src[];
+};
+
+// Destination is Block-Linear: Sequence of 64x16 tiles.
+// Inside each tile: Row-Major (Stride = 16).
+layout(binding = 1) writeonly buffer DstBuffer {
+    float16_t Dst[];
+};
+
+layout(push_constant) uniform PushConstants {
+    uint srcM;
+    uint srcK;
+    uint dstM; // Padded M
+    uint dstK; // Padded K
+} pc;
+
+void main() {
+    uint tileID_K = gl_WorkGroupID.x;
+    uint tileID_M = gl_WorkGroupID.y;
+    
+    uint local_col = gl_LocalInvocationID.x; // 0..15
+    uint local_row_start = gl_LocalInvocationID.y; // 0..7
+    
+    // --- Calculate Destination Address ---
+    // Grid width in tiles = dstK / 16
+    uint num_tiles_K = pc.dstK / 16;
+    // Tile Index in the grid
+    uint tile_idx = tileID_M * num_tiles_K + tileID_K;
+    // Base offset for this tile in Dst (each tile is 64*16 elements)
+    uint dst_tile_offset = tile_idx * (64 * 16);
+    
+    // --- Calculate Source Address ---
+    uint src_base_row = tileID_M * 64;
+    uint src_base_col = tileID_K * 16;
+    
+    // Loop to cover 64 rows using 8 y-threads (Stride 8)
+    for (uint i = 0; i < 8; ++i) {
+        uint row_in_tile = local_row_start + i * 8;
+        uint global_row = src_base_row + row_in_tile;
+        uint global_col = src_base_col + local_col;
+        
+        float16_t val = float16_t(0.0);
+        
+        // Coalesced Read: Adjacent threads (x) read adjacent columns
+        if (global_row < pc.srcM && global_col < pc.srcK) {
+            val = Src[global_row * pc.srcK + global_col];
+        }
+        
+        // Write to Dst (Tile-Major -> Row-Major inside tile)
+        // Offset inside tile = row * width(16) + col
+        uint dst_offset = dst_tile_offset + row_in_tile * 16 + local_col;
+        Dst[dst_offset] = val;
+    }
+}
