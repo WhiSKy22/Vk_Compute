@@ -23,6 +23,7 @@ public:
     bool supportsFP16() const { return supportsFP16_; }
     bool supportsCoopMat() const { return supportsCoopMat_; }
     uint32_t getSubgroupSize() const;
+    float getTimestampPeriod() const { return timestampPeriod_; }
 
 // Instance related
 private:
@@ -47,6 +48,7 @@ private:
     VkDevice device_{VK_NULL_HANDLE};
     QueueFamilyIndex queueFamilyIndex_{};
     VkQueue computeQueue_{VK_NULL_HANDLE};
+    float timestampPeriod_{1.0f};
 
 // FP16
 private:

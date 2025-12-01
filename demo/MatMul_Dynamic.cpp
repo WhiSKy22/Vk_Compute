@@ -100,6 +100,7 @@ int main() {
         // 4. Setup Runtime
         Runtime runtime(ctx);
         runtime.setPrecision(Precision::FP16);
+        runtime.enableTimeProfile();
 
         // 5. Create Tensors
         // A_Raw: The original input (MxK)
@@ -218,6 +219,8 @@ int main() {
         
         std::cout << "Avg Time: " << elapsedMs << " ms" << std::endl;
         std::cout << "Performance (Effective, including Pad/Unpad overhead): " << gflops << " GFLOPS" << std::endl;
+
+        runtime.showPerf();
 
         // 9. Verify
         // Download the final unpadded result directly

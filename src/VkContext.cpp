@@ -399,6 +399,11 @@ void VkContext::pickPhysicalDevice() {
         findQueueFamily(dev);
         if (queueFamilyIndex_.isComplete()) {
             physicalDevice_ = dev;
+            
+            VkPhysicalDeviceProperties props;
+            vkGetPhysicalDeviceProperties(dev, &props);
+            timestampPeriod_ = props.limits.timestampPeriod;
+
             querySubgroupProperties(dev);
             supportsFP16_ = checkFP16Support(dev);
             supportsCoopMat_ = checkCoopMatSupport(dev);

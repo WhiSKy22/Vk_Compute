@@ -4,10 +4,24 @@
 
 namespace vkcompute {
 
-Runtime::Runtime(const VkContext& ctx) : ctx_(ctx) {}
+Runtime::Runtime(const VkContext& ctx) : ctx_(ctx) {
+    createQueryPool(maxQueries_);
+}
 
 Runtime::~Runtime() {
     resetCommandBuffer();
+    if (queryPool_ != VK_NULL_HANDLE) {
+        vkDestroyQueryPool(ctx_.device(), queryPool_, nullptr);
+    }
+}
+
+void Runtime::createQueryPool(uint32_t count) {
+    VkQueryPoolCreateInfo createInfo{VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO};
+    createInfo.queryType = VK_QUERY_TYPE_TIMESTAMP;
+    createInfo.queryCount = count;
+    if (vkCreateQueryPool(ctx_.device(), &createInfo, nullptr, &queryPool_) != VK_SUCCESS) {
+        throw std::runtime_error("Failed to create query pool.");
+    }
 }
 
 void Runtime::resetCommandBuffer() {
@@ -57,6 +71,12 @@ void Runtime::beginRecord() {
         throw std::runtime_error("Failed to begin command buffer.");
     }
 
+    if (timeProfileEnabled_) {
+        vkCmdResetQueryPool(commandBuffer_, queryPool_, 0, maxQueries_);
+    }
+    currentQueryIdx_ = 0;
+    perfNames_.clear();
+
     recording_ = true;
     recordedOps_.clear();
 }
@@ -77,7 +97,19 @@ void Runtime::enqueue(const ComputeOp* op) {
                              0, nullptr,
                              0, nullptr);
     }
+
+    if (timeProfileEnabled_ && currentQueryIdx_ * 2 + 1 < maxQueries_) {
+        vkCmdWriteTimestamp(commandBuffer_, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, queryPool_, currentQueryIdx_ * 2);
+    }
+
     op->record(commandBuffer_);
+
+    if (timeProfileEnabled_ && currentQueryIdx_ * 2 + 1 < maxQueries_) {
+        vkCmdWriteTimestamp(commandBuffer_, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, queryPool_, currentQueryIdx_ * 2 + 1);
+        perfNames_.push_back(op->spec().name);
+        currentQueryIdx_++;
+    }
+
     recordedOps_.push_back(op);
 }
 
@@ -112,6 +144,40 @@ void Runtime::inference() {
         throw std::runtime_error("Failed to submit inference.");
     }
     vkQueueWaitIdle(ctx_.computeQueue());
+}
+
+void Runtime::showPerf() {
+    if (!timeProfileEnabled_) {
+        std::cout << "Time profiling is disabled. Call enableTimeProfile() before recording." << std::endl;
+        return;
+    }
+
+    if (currentQueryIdx_ == 0) {
+        std::cout << "No performance data available." << std::endl;
+        return;
+    }
+
+    std::vector<uint64_t> results(currentQueryIdx_ * 2);
+    VkResult res = vkGetQueryPoolResults(ctx_.device(), queryPool_, 0, currentQueryIdx_ * 2,
+                                         results.size() * sizeof(uint64_t), results.data(),
+                                         sizeof(uint64_t), VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WAIT_BIT);
+    
+    if (res != VK_SUCCESS) {
+        std::cerr << "Failed to get query pool results." << std::endl;
+        return;
+    }
+
+    float period = ctx_.getTimestampPeriod();
+    std::cout << "Performance Profile:" << std::endl;
+    double totalMs = 0.0;
+    for (uint32_t i = 0; i < currentQueryIdx_; ++i) {
+        uint64_t start = results[i * 2];
+        uint64_t end = results[i * 2 + 1];
+        double ms = (end - start) * period / 1000000.0;
+        totalMs += ms;
+        std::cout << "  Op: " << perfNames_[i] << " -> " << ms << " ms" << std::endl;
+    }
+    std::cout << "  Total GPU Time: " << totalMs << " ms" << std::endl;
 }
 
 } // namespace vkcompute
