@@ -1,0 +1,36 @@
+#version 450
+#extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
+#extension GL_EXT_shader_16bit_storage : require
+
+layout(local_size_x = 16, local_size_y = 16, local_size_z = 1) in;
+
+layout(binding = 0) readonly buffer SrcBuffer {
+    float16_t Src[];
+};
+
+layout(binding = 1) writeonly buffer DstBuffer {
+    float16_t Dst[];
+};
+
+layout(push_constant) uniform PushConstants {
+    uint srcM; // Padded M (Rows in Src)
+    uint srcN; // Padded N (Cols in Src)
+    uint dstM; // Original M (Rows in Dst)
+    uint dstN; // Original N (Cols in Dst)
+} pc;
+
+void main() {
+    uint col = gl_GlobalInvocationID.x;
+    uint row = gl_GlobalInvocationID.y;
+
+    // Only process threads within the valid destination range
+    if (row < pc.dstM && col < pc.dstN) {
+        // Read from Padded Source (Row-Major)
+        uint srcIdx = row * pc.srcN + col;
+        float16_t val = Src[srcIdx];
+
+        // Write to Unpadded Destination (Row-Major)
+        uint dstIdx = row * pc.dstN + col;
+        Dst[dstIdx] = val;
+    }
+}

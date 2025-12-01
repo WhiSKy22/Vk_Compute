@@ -21,16 +21,11 @@ uint32_t alignTo(uint32_t value, uint32_t alignment) {
     return (value + alignment - 1) / alignment * alignment;
 }
 
-// Unpad matrix to retrieve original data (for verification)
-std::vector<float> unpadMatrix(const std::vector<float>& src, uint32_t M, uint32_t N, uint32_t paddedM, uint32_t paddedN) {
-    std::vector<float> dst(M * N);
-    for (uint32_t r = 0; r < M; ++r) {
-        std::memcpy(dst.data() + r * N, src.data() + r * paddedN, N * sizeof(float));
-    }
-    return dst;
-}
+// [Removed] Unpad matrix on CPU is no longer needed for the main path
+// std::vector<float> unpadMatrix(...) { ... }
 
 // Pad a matrix with zeros to match aligned dimensions (Host side helper for B)
+// ...existing code...
 std::vector<float> padMatrixHost(const std::vector<float>& src, uint32_t M, uint32_t N, uint32_t paddedM, uint32_t paddedN) {
     std::vector<float> dst(paddedM * paddedN, 0.0f);
     for (uint32_t r = 0; r < M; ++r) {
@@ -40,6 +35,7 @@ std::vector<float> padMatrixHost(const std::vector<float>& src, uint32_t M, uint
 }
 
 // Pack Matrix B into tiles for CoopMat consumption
+// ...existing code...
 std::vector<float> packMatrixB(const std::vector<float>& src, uint32_t paddedK, uint32_t paddedN) {
     const uint32_t COOP_K = 16;
     const uint32_t COOP_N = 64;
@@ -75,9 +71,9 @@ int main() {
         std::cout << "GPU: " << ctx.physicalDevice() << std::endl;
 
         // 1. Define Arbitrary Dimensions
-        uint32_t M = 3000; 
-        uint32_t N = 3000;
-        uint32_t K = 3000;
+        uint32_t M = 4000;
+        uint32_t N = 4000;
+        uint32_t K = 4000;
 
         std::cout << "Problem Size: M=" << M << ", N=" << N << ", K=" << K << std::endl;
 
@@ -112,12 +108,18 @@ int main() {
         TensorSpec specA_Padded{"A_Padded", TensorScalarType::Float32, {padM, padK}, TensorUsage::Inter};
         
         TensorSpec specB{"B", TensorScalarType::Float32, {padK, padN}, TensorUsage::Input};
-        TensorSpec specC{"C", TensorScalarType::Float32, {padM, padN}, TensorUsage::Output};
+        
+        // C_Padded: Intermediate result from MatMul (padM x padN)
+        TensorSpec specC_Padded{"C_Padded", TensorScalarType::Float32, {padM, padN}, TensorUsage::Inter};
+        
+        // C_Final: The final unpadded output (M x N)
+        TensorSpec specC_Final{"C_Final", TensorScalarType::Float32, {M, N}, TensorUsage::Output};
 
         Tensor* tensorA_Raw = runtime.createTensor(specA_Raw);
         Tensor* tensorA_Padded = runtime.createTensor(specA_Padded);
         Tensor* tensorB = runtime.createTensor(specB);
-        Tensor* tensorC = runtime.createTensor(specC);
+        Tensor* tensorC_Padded = runtime.createTensor(specC_Padded);
+        Tensor* tensorC_Final = runtime.createTensor(specC_Final);
 
         // 6. Upload Data
         // Upload Raw A (simulating input from previous stage)
@@ -148,7 +150,7 @@ int main() {
         };
         ComputeOp* opPad = runtime.createOp(padOpSpec);
 
-        // --- Op 2: MatMul Fully Packed (A_Packed * B_Packed -> C) ---
+        // --- Op 2: MatMul Fully Packed (A_Packed * B_Packed -> C_Padded) ---
         // New Shader: matmul_coop_fully_packed_fp16.comp
         struct MatMulPushConsts {
             uint32_t M; uint32_t N; uint32_t K;
@@ -162,24 +164,46 @@ int main() {
             "shaders/spv",
             "matmul_coop_fully_packed",
             {tensorA_Padded, tensorB},
-            {tensorC},
+            {tensorC_Padded},
             {padN / 64, padM / 64, 1},
             mmPCData,
             {ctx.getSubgroupSize(), 1, 1}
         };
         ComputeOp* opMatMul = runtime.createOp(mmOpSpec);
 
+        // --- Op 3: Unpad (C_Padded -> C_Final) ---
+        // New Shader: unpad_matrix_fp16.comp
+        struct UnpadPushConsts {
+            uint32_t srcM; uint32_t srcN; uint32_t dstM; uint32_t dstN;
+        } unpadPC = {padM, padN, M, N};
+
+        std::vector<uint8_t> unpadPCData(sizeof(unpadPC));
+        std::memcpy(unpadPCData.data(), &unpadPC, sizeof(unpadPC));
+
+        ComputeOpSpec unpadOpSpec{
+            "unpad_matrix",
+            "shaders/spv",
+            "unpad_matrix", // Maps to unpad_matrix_fp16.spv
+            {tensorC_Padded}, // Input
+            {tensorC_Final},  // Output
+            {UP_DIV(N, 16), UP_DIV(M, 16), 1}, // Dispatch
+            unpadPCData,
+            {16, 16, 1} // Local Size
+        };
+        ComputeOp* opUnpad = runtime.createOp(unpadOpSpec);
+
         // 8. Record & Benchmark
-        // We record BOTH operations into the same command buffer
+        // We record ALL operations into the same command buffer
         runtime.beginRecord();
         runtime.enqueue(opPad);
         runtime.enqueue(opMatMul);
+        runtime.enqueue(opUnpad); // Include Unpad in the pipeline
         runtime.endRecord();
 
         std::cout << "Warming up..." << std::endl;
         runtime.inference();
 
-        std::cout << "Benchmarking (Pad&Pack + MatMul)..." << std::endl;
+        std::cout << "Benchmarking (Pad&Pack + MatMul + Unpad)..." << std::endl;
         int iterations = 20;
         auto start = std::chrono::high_resolution_clock::now();
         for(int i=0; i<iterations; ++i) {
@@ -193,14 +217,13 @@ int main() {
         double gflops = (2.0 * M * N * K) / (elapsedMs * 1e6);
         
         std::cout << "Avg Time: " << elapsedMs << " ms" << std::endl;
-        std::cout << "Performance (Effective, including Pad overhead): " << gflops << " GFLOPS" << std::endl;
+        std::cout << "Performance (Effective, including Pad/Unpad overhead): " << gflops << " GFLOPS" << std::endl;
 
         // 9. Verify
-        std::vector<float> resultPadded(padM * padN);
-        runtime.loadOutput(*tensorC, resultPadded.data(), resultPadded.size() * sizeof(float));
+        // Download the final unpadded result directly
+        std::vector<float> result(M * N);
+        runtime.loadOutput(*tensorC_Final, result.data(), result.size() * sizeof(float));
         
-        std::vector<float> result = unpadMatrix(resultPadded, M, N, padM, padN);
-
         // Calculate reference using Naive FP32 Shader on GPU
         std::cout << "Computing Reference using Naive FP16 Shader..." << std::endl;
         std::vector<float> refResult(M * N);
@@ -244,7 +267,7 @@ int main() {
             refRuntime.enqueue(refOp);
             refRuntime.endRecord();
 
-            refRuntime.inference(); 
+            refRuntime.inference();
 
             refRuntime.loadOutput(*tC, refResult.data(), refResult.size() * sizeof(float));
         }
