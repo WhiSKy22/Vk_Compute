@@ -4,7 +4,6 @@
 
 // Map workgroup to one 64x16 tile of A_coop
 // Dispatch: (K_pad / 16, M_pad / 64, 1)
-// Local Size: 64 threads. Each thread handles one row (16 elements) of the tile.
 layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
 
 // Input: A_c4 [K/4, M, 4]
@@ -24,54 +23,70 @@ layout(push_constant) uniform PushConstants {
     uint padK;
 } pc;
 
+// Shared memory to stage the tile (64 rows x 16 cols = 1024 elements)
+shared float16_t smem[1024];
+
 void main() {
     uint tileID_K = gl_WorkGroupID.x;
     uint tileID_M = gl_WorkGroupID.y;
-    uint local_row = gl_LocalInvocationID.x; // 0..63
+    uint tid = gl_LocalInvocationID.x;
 
-    uint global_m = tileID_M * 64 + local_row;
+    uint global_m_start = tileID_M * 64;
     uint base_global_k = tileID_K * 16;
 
-    // Destination Offset (Block Linear) - Sequential Write
-    uint num_tiles_K = pc.padK / 16;
-    uint tile_idx = tileID_M * num_tiles_K + tileID_K;
-    uint dst_base = tile_idx * (64 * 16) + local_row * 16;
+    // --- Step 1: Load from Global (C4) to Shared Memory (Coalesced Read) ---
+    // We need to load 16 columns (K) x 64 rows (M).
+    // The source is split into 4 blocks of K_out (each 4 columns wide).
+    // Each block is contiguous in memory for the 64 rows.
+    
+    // Loop over the 4 K_out blocks (chunks)
+    for (uint c = 0; c < 4; ++c) {
+        // Calculate base address for this K_out block
+        uint k_out = (base_global_k >> 2) + c;
+        // Src index = k_out * (M * 4) + global_m_start * 4
+        uint src_base = k_out * (pc.M * 4) + (global_m_start * 4);
+        
+        // Each chunk has 64 rows * 4 cols = 256 elements.
+        // We have 64 threads. Each thread loads 256 / 64 = 4 elements.
+        for (uint i = 0; i < 4; ++i) {
+            uint local_idx = i * 64 + tid; // 0..255
+            
+            // Map local_idx to (m, k_in) within the chunk
+            // The chunk data is arranged as: row0[0..3], row1[0..3], ...
+            uint m_in_tile = local_idx >> 2; // / 4
+            uint k_in = local_idx & 3;       // % 4
+            
+            uint global_m = global_m_start + m_in_tile;
+            uint current_k = base_global_k + c * 4 + k_in;
+            
+            float16_t val = float16_t(0.0);
+            
+            // Boundary checks
+            if (global_m < pc.M && current_k < pc.K) {
+                // Coalesced Read: threads read adjacent addresses
+                val = Src[src_base + local_idx];
+            }
+            
+            // Write to Shared Memory (Row-Major 64x16)
+            // SMEM Index = row * 16 + col
+            // col = c * 4 + k_in
+            uint smem_idx = m_in_tile * 16 + (c * 4) + k_in;
+            smem[smem_idx] = val;
+        }
+    }
 
-    // We write 16 elements (4 vec4s)
-    // Src Layout: K_out major -> index = (k/4)*(M*4) + m*4 + (k%4)
+    barrier();
+
+    // --- Step 2: Store from Shared Memory to Global (Coalesced Write) ---
+    // Dst is Block-Linear: The 64x16 tile is stored contiguously in memory.
+    // We just write smem linearly to Dst.
     
-    // Optimization: Pre-calculate common terms
-    // We need k in range [base_global_k, base_global_k + 15]
-    // This corresponds to 4 consecutive K_out blocks:
-    // k_out_0 = base_global_k / 4
-    // k_out_1 = k_out_0 + 1 ...
+    uint dst_tile_offset = (tileID_M * (pc.padK / 16) + tileID_K) * 1024;
     
-    uint k_out_base = base_global_k >> 2; // / 4
-    uint src_stride = pc.M * 4;
-    uint m_offset = global_m * 4;
-    
-    // Loop 4 times (for 16 elements total)
-    for (uint i = 0; i < 4; ++i) {
-        uint k_out = k_out_base + i;
-        uint src_base = k_out * src_stride + m_offset;
-        
-        // Inner loop unrolled
-        // We read a contiguous block of 4 elements from Src (since Src has K_in=4 at the lowest dim)
-        // This is a coalesced read if M is large enough? 
-        // Actually, since 'global_m' varies by thread ID, and 'm_offset' depends on it:
-        // Thread 0 reads ... + 0*4
-        // Thread 1 reads ... + 1*4
-        // This IS coalesced reading! (Threads read adjacent memory)
-        
-        bool valid_m = global_m < pc.M;
-        
-        // Element 0
-        Dst[dst_base + i*4 + 0] = (valid_m && (base_global_k + i*4 + 0 < pc.K)) ? Src[src_base + 0] : float16_t(0.0);
-        // Element 1
-        Dst[dst_base + i*4 + 1] = (valid_m && (base_global_k + i*4 + 1 < pc.K)) ? Src[src_base + 1] : float16_t(0.0);
-        // Element 2
-        Dst[dst_base + i*4 + 2] = (valid_m && (base_global_k + i*4 + 2 < pc.K)) ? Src[src_base + 2] : float16_t(0.0);
-        // Element 3
-        Dst[dst_base + i*4 + 3] = (valid_m && (base_global_k + i*4 + 3 < pc.K)) ? Src[src_base + 3] : float16_t(0.0);
+    // Total 1024 elements, 64 threads -> 16 iterations
+    for (uint i = 0; i < 16; ++i) {
+        uint idx = i * 64 + tid;
+        // Coalesced Write: threads write adjacent addresses
+        Dst[dst_tile_offset + idx] = smem[idx];
     }
 }

@@ -1,23 +1,23 @@
 #version 450
 #extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
 #extension GL_EXT_shader_16bit_storage : require
+#extension GL_EXT_shader_explicit_arithmetic_types_int16 : require
 
-// Dispatch: (N_out / 64, M / 4, 1) -> Adjust group size to cover (N/4) x M
-// Let's use 2D workgroups.
-// Global Size X: N_out = N / 4
-// Global Size Y: M
+// Tile Size: 32 (M) x 32 (N_out)
+// Each element is a f16vec4 (4x float16)
+// Workgroup: 32 x 8
 layout(local_size_x = 32, local_size_y = 8, local_size_z = 1) in;
 
 // Input: Result_coop [padM, padN] (Row-Major Padded)
+// We alias this as vec4 for easier loading
 layout(binding = 0) readonly buffer SrcBuffer {
-    float16_t Src[];
+    f16vec4 SrcVec4[];
 };
 
 // Output: Result_C4 [N/4, M, 4]
-// Layout: N_out major, then M, then N_in(4)
-// This buffer is effectively a linear array of vec4s (if we view 4xhalf as one unit)
+// Effectively N_out x M of vec4s
 layout(binding = 1) writeonly buffer DstBuffer {
-    float16_t Dst[];
+    f16vec4 DstVec4[];
 };
 
 layout(push_constant) uniform PushConstants {
@@ -27,38 +27,83 @@ layout(push_constant) uniform PushConstants {
     uint padN;
 } pc;
 
+// Shared Memory: 32 rows (M) x 32 cols (N_out)
+// Padding col to 33 to avoid bank conflicts during transpose
+shared f16vec4 smem[32][33];
+
 void main() {
-    // Map threads to Output (C4) coordinates
-    // x corresponds to n_out (0 .. N/4 - 1)
-    // y corresponds to m     (0 .. M - 1)
-    uint n_out = gl_GlobalInvocationID.x;
-    uint m     = gl_GlobalInvocationID.y;
+    // Tile Coordinates
+    // tileID_x maps to N_out blocks
+    // tileID_y maps to M blocks
+    uint tileN_out = gl_WorkGroupID.x * 32;
+    uint tileM     = gl_WorkGroupID.y * 32;
 
-    uint N_out_dim = pc.N / 4;
+    uint tid_x = gl_LocalInvocationID.x; // 0..31
+    uint tid_y = gl_LocalInvocationID.y; // 0..7
 
-    if (n_out >= N_out_dim || m >= pc.M) {
-        return;
+    uint padN_vec4 = pc.padN / 4;
+
+    // --- Step 1: Load from Src (Row-Major) to SMEM ---
+    // We want to load a 32(M) x 32(N_out) tile.
+    // Threads map to (n_out, m_partial).
+    // To keep coalesced reads from Src (Row-Major), threads should be consecutive in N_out (x).
+    // tid_x corresponds to n_out offset.
+    
+    // We loop 4 times to cover 32 rows of M (since local_y is 8)
+    for (uint i = 0; i < 4; ++i) {
+        uint local_m = tid_y + i * 8;
+        uint local_n = tid_x;
+
+        uint global_m = tileM + local_m;
+        uint global_n_out = tileN_out + local_n;
+
+        f16vec4 val = f16vec4(0.0);
+
+        if (global_m < pc.M && (global_n_out * 4) < pc.N) {
+            // Src Index (vec4): global_m * (padN / 4) + global_n_out
+            uint src_idx = global_m * padN_vec4 + global_n_out;
+            val = SrcVec4[src_idx];
+        }
+
+        // Store to SMEM [m][n]
+        smem[local_m][local_n] = val;
     }
 
-    // Calculate Write Address (Coalesced)
-    // Dst Index = n_out * (M * 4) + m * 4
-    // We write 4 consecutive halfs.
-    uint dst_base = (n_out * pc.M + m) * 4;
+    barrier();
 
-    // Calculate Read Address
-    // We need 4 elements: (m, n_out*4 + 0), (m, n_out*4 + 1), ...
-    uint n_base = n_out * 4;
+    // --- Step 2: Store from SMEM to Dst (N_out Major) ---
+    // We want to write to Dst contiguously.
+    // Dst layout: N_out major. Inner dimension is M.
+    // So threads should be consecutive in M (tid_x should map to M).
     
-    // Src is Row-Major Padded: index = m * padN + n
-    uint src_row_offset = m * pc.padN;
+    // Transpose mapping:
+    // tid_x now maps to M offset (0..31)
+    // tid_y now maps to N_out offset (0..7, loop 4 times)
+    
+    for (uint i = 0; i < 4; ++i) {
+        uint local_n = tid_y + i * 8;
+        uint local_m = tid_x;
 
-    // Unroll loop manually or let compiler do it
-    // Element 0
-    Dst[dst_base + 0] = Src[src_row_offset + n_base + 0];
-    // Element 1
-    Dst[dst_base + 1] = Src[src_row_offset + n_base + 1];
-    // Element 2
-    Dst[dst_base + 2] = Src[src_row_offset + n_base + 2];
-    // Element 3
-    Dst[dst_base + 3] = Src[src_row_offset + n_base + 3];
+        uint global_n_out = tileN_out + local_n;
+        uint global_m = tileM + local_m;
+
+        if (global_n_out * 4 < pc.N && global_m < pc.M) {
+            // Read from SMEM [m][n]
+            // Note: Accessing smem[local_m][local_n] here.
+            // Since local_m varies with tid_x, we are accessing column 'local_n' across threads.
+            // With [32][33] declaration, smem[tid_x][const] avoids bank conflicts?
+            // Actually, smem[m][n]. m varies. n is const for the warp.
+            // smem[0][0], smem[1][0], smem[2][0]...
+            // This is strided access (stride 33 * sizeof(vec4)).
+            // Bank conflicts might still occur depending on stride, but padding helps.
+            f16vec4 val = smem[local_m][local_n];
+
+            // Dst Index (vec4): global_n_out * M + global_m
+            // Note: Dst is tightly packed M (no padding in M dimension usually, or pc.M)
+            // The spec says Result_C4 is N_out x M x 4.
+            // So stride is M vec4s.
+            uint dst_idx = global_n_out * pc.M + global_m;
+            DstVec4[dst_idx] = val;
+        }
+    }
 }

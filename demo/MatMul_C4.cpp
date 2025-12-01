@@ -219,12 +219,10 @@ int main() {
         std::vector<uint8_t> pc3Data(sizeof(pc3));
         std::memcpy(pc3Data.data(), &pc3, sizeof(pc3));
 
-        // New Dispatch Logic for optimized shader:
-        // Global Size: (N/4, M)
-        // Local Size: (32, 8)
         uint32_t N_out = alignTo(N, 4) / 4;
+
         uint32_t dispatchX = UP_DIV(N_out, 32);
-        uint32_t dispatchY = UP_DIV(M, 8);
+        uint32_t dispatchY = UP_DIV(M, 32);
 
         ComputeOpSpec op3Spec{
             "Result_coop_to_c4",
@@ -234,7 +232,7 @@ int main() {
             {tResult_C4},   // Output
             {dispatchX, dispatchY, 1}, // CHANGED DISPATCH
             pc3Data,
-            {32, 8, 1} // CHANGED LOCAL SIZE
+            {32, 8, 1}
         };
         ComputeOp* op3 = runtime.createOp(op3Spec);
 
