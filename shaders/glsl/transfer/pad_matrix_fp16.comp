@@ -1,0 +1,37 @@
+#version 450
+#extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
+
+layout(local_size_x = 16, local_size_y = 16, local_size_z = 1) in;
+
+layout(binding = 0) readonly buffer SrcBuffer {
+    float16_t Src[];
+};
+
+layout(binding = 1) writeonly buffer DstBuffer {
+    float16_t Dst[];
+};
+
+layout(push_constant) uniform PushConstants {
+    uint srcM;
+    uint srcK;
+    uint dstM;
+    uint dstK;
+} pc;
+
+void main() {
+    uint r = gl_GlobalInvocationID.y;
+    uint c = gl_GlobalInvocationID.x;
+
+    // Check if thread is within the padded destination bounds
+    if (r >= pc.dstM || c >= pc.dstK) return;
+
+    float16_t val = float16_t(0.0);
+    
+    // If thread is within source bounds, read value
+    if (r < pc.srcM && c < pc.srcK) {
+        val = Src[r * pc.srcK + c];
+    }
+    
+    // Write to destination (either copied value or 0.0 padding)
+    Dst[r * pc.dstK + c] = val;
+}
