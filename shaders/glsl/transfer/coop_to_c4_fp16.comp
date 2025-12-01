@@ -2,19 +2,20 @@
 #extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
 #extension GL_EXT_shader_16bit_storage : require
 
-// Map workgroup to one 64x64 tile of Result_coop
-// Dispatch: (N_pad / 64, M_pad / 64, 1)
-// Local Size: 64 threads. Each thread handles one row (64 elements) of the tile.
-layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+// Dispatch: (N_out / 64, M / 4, 1) -> Adjust group size to cover (N/4) x M
+// Let's use 2D workgroups.
+// Global Size X: N_out = N / 4
+// Global Size Y: M
+layout(local_size_x = 32, local_size_y = 8, local_size_z = 1) in;
 
-// Input: Result_coop [padM, padN]
-// Layout: Standard Row-Major Padded (NOT Block-Linear)
+// Input: Result_coop [padM, padN] (Row-Major Padded)
 layout(binding = 0) readonly buffer SrcBuffer {
     float16_t Src[];
 };
 
 // Output: Result_C4 [N/4, M, 4]
 // Layout: N_out major, then M, then N_in(4)
+// This buffer is effectively a linear array of vec4s (if we view 4xhalf as one unit)
 layout(binding = 1) writeonly buffer DstBuffer {
     float16_t Dst[];
 };
@@ -27,36 +28,37 @@ layout(push_constant) uniform PushConstants {
 } pc;
 
 void main() {
-    uint tileID_N = gl_WorkGroupID.x;
-    uint tileID_M = gl_WorkGroupID.y;
-    uint local_row = gl_LocalInvocationID.x; // 0..63
+    // Map threads to Output (C4) coordinates
+    // x corresponds to n_out (0 .. N/4 - 1)
+    // y corresponds to m     (0 .. M - 1)
+    uint n_out = gl_GlobalInvocationID.x;
+    uint m     = gl_GlobalInvocationID.y;
 
-    uint global_m = tileID_M * 64 + local_row;
-    uint base_global_n = tileID_N * 64;
+    uint N_out_dim = pc.N / 4;
 
-    // Source is now Row-Major Padded
-    // Calculate the starting index for this row in the source buffer
-    // Index = global_m * stride + col_offset
-    uint src_row_start_idx = global_m * pc.padN;
-
-    // Loop over 64 columns (N)
-    // N is split into 16 blocks of 4 elements (N_in=4)
-    for (uint i = 0; i < 16; ++i) { 
-        // Calculate N_out index
-        uint current_n_out = (base_global_n >> 2) + i;
-
-        // Dst Offset: n_out * (M * 4) + m * 4
-        uint dst_offset = current_n_out * (pc.M * 4) + global_m * 4;
-
-        for (uint j = 0; j < 4; ++j) {
-            uint current_n = base_global_n + i * 4 + j;
-            
-            // Read from Src (Row-Major)
-            float16_t val = Src[src_row_start_idx + current_n];
-
-            if (global_m < pc.M && current_n < pc.N) {
-                Dst[dst_offset + j] = val;
-            }
-        }
+    if (n_out >= N_out_dim || m >= pc.M) {
+        return;
     }
+
+    // Calculate Write Address (Coalesced)
+    // Dst Index = n_out * (M * 4) + m * 4
+    // We write 4 consecutive halfs.
+    uint dst_base = (n_out * pc.M + m) * 4;
+
+    // Calculate Read Address
+    // We need 4 elements: (m, n_out*4 + 0), (m, n_out*4 + 1), ...
+    uint n_base = n_out * 4;
+    
+    // Src is Row-Major Padded: index = m * padN + n
+    uint src_row_offset = m * pc.padN;
+
+    // Unroll loop manually or let compiler do it
+    // Element 0
+    Dst[dst_base + 0] = Src[src_row_offset + n_base + 0];
+    // Element 1
+    Dst[dst_base + 1] = Src[src_row_offset + n_base + 1];
+    // Element 2
+    Dst[dst_base + 2] = Src[src_row_offset + n_base + 2];
+    // Element 3
+    Dst[dst_base + 3] = Src[src_row_offset + n_base + 3];
 }
