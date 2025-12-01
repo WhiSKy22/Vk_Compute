@@ -1,0 +1,70 @@
+#version 450
+#extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
+#extension GL_EXT_shader_16bit_storage : require
+
+// Map workgroup to one 64x16 tile of A_coop
+// Dispatch: (K_pad / 16, M_pad / 64, 1)
+// Local Size: 64 threads. Each thread handles one row (16 elements) of the tile.
+layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+
+// Input: A_c4 [K/4, M, 4]
+// Layout: K_out major, then M, then K_in(4)
+// Index: (k/4) * (M*4) + m*4 + (k%4)
+layout(binding = 0) readonly buffer SrcBuffer {
+    float16_t Src[];
+};
+
+// Output: A_coop [M_pad/64, K_pad/16, 64, 16] (Block-Linear)
+// Inside tile: Row-Major.
+layout(binding = 1) writeonly buffer DstBuffer {
+    float16_t Dst[];
+};
+
+layout(push_constant) uniform PushConstants {
+    uint M; // Real M
+    uint K; // Real K
+    uint padM;
+    uint padK;
+} pc;
+
+void main() {
+    uint tileID_K = gl_WorkGroupID.x; // 0 .. padK/16 - 1
+    uint tileID_M = gl_WorkGroupID.y; // 0 .. padM/64 - 1
+    uint local_row = gl_LocalInvocationID.x; // 0 .. 63
+
+    uint global_m = tileID_M * 64 + local_row;
+    uint base_global_k = tileID_K * 16;
+
+    // Destination Offset (Block Linear)
+    // Grid width in tiles = padK / 16
+    uint num_tiles_K = pc.padK / 16;
+    uint tile_idx = tileID_M * num_tiles_K + tileID_K;
+    uint dst_tile_offset = tile_idx * (64 * 16);
+    uint dst_row_offset = dst_tile_offset + local_row * 16;
+
+    // We process 16 columns (k) for this row.
+    // K is split into 4 blocks of 4 elements (since K_in=4).
+    // k ranges: [base_k, base_k+15]
+    
+    // Loop over 4 chunks of K_in=4
+    for (uint i = 0; i < 4; ++i) { 
+        uint k_out = (base_global_k / 4) + i;
+        
+        // Source Address Calculation
+        // Src is K_out x M x 4
+        // Offset = k_out * (M * 4) + global_m * 4
+        uint src_offset = k_out * (pc.M * 4) + global_m * 4;
+
+        // Inner 4 elements
+        for (uint j = 0; j < 4; ++j) { 
+            uint current_k = base_global_k + i * 4 + j;
+            float16_t val = float16_t(0.0);
+
+            if (global_m < pc.M && current_k < pc.K) {
+                val = Src[src_offset + j];
+            }
+            
+            Dst[dst_row_offset + i * 4 + j] = val;
+        }
+    }
+}

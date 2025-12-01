@@ -1,0 +1,62 @@
+#version 450
+#extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
+#extension GL_EXT_shader_16bit_storage : require
+
+// Map workgroup to one 64x64 tile of Result_coop
+// Dispatch: (N_pad / 64, M_pad / 64, 1)
+// Local Size: 64 threads. Each thread handles one row (64 elements) of the tile.
+layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+
+// Input: Result_coop [padM, padN]
+// Layout: Standard Row-Major Padded (NOT Block-Linear)
+layout(binding = 0) readonly buffer SrcBuffer {
+    float16_t Src[];
+};
+
+// Output: Result_C4 [N/4, M, 4]
+// Layout: N_out major, then M, then N_in(4)
+layout(binding = 1) writeonly buffer DstBuffer {
+    float16_t Dst[];
+};
+
+layout(push_constant) uniform PushConstants {
+    uint M;
+    uint N;
+    uint padM;
+    uint padN;
+} pc;
+
+void main() {
+    uint tileID_N = gl_WorkGroupID.x;
+    uint tileID_M = gl_WorkGroupID.y;
+    uint local_row = gl_LocalInvocationID.x; // 0..63
+
+    uint global_m = tileID_M * 64 + local_row;
+    uint base_global_n = tileID_N * 64;
+
+    // Source is now Row-Major Padded
+    // Calculate the starting index for this row in the source buffer
+    // Index = global_m * stride + col_offset
+    uint src_row_start_idx = global_m * pc.padN;
+
+    // Loop over 64 columns (N)
+    // N is split into 16 blocks of 4 elements (N_in=4)
+    for (uint i = 0; i < 16; ++i) { 
+        // Calculate N_out index
+        uint current_n_out = (base_global_n >> 2) + i;
+
+        // Dst Offset: n_out * (M * 4) + m * 4
+        uint dst_offset = current_n_out * (pc.M * 4) + global_m * 4;
+
+        for (uint j = 0; j < 4; ++j) {
+            uint current_n = base_global_n + i * 4 + j;
+            
+            // Read from Src (Row-Major)
+            float16_t val = Src[src_row_start_idx + current_n];
+
+            if (global_m < pc.M && current_n < pc.N) {
+                Dst[dst_offset + j] = val;
+            }
+        }
+    }
+}
