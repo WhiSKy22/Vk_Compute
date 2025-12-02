@@ -106,9 +106,9 @@ int main() {
         std::cout << "GPU: " << ctx.physicalDevice() << std::endl;
 
         // 1. Define Dimensions
-        uint32_t M = 4000;
-        uint32_t N = 4000;
-        uint32_t K = 4000;
+        uint32_t M = 1000;
+        uint32_t N = 1000;
+        uint32_t K = 1000;
 
         std::cout << "Problem Size: M=" << M << ", N=" << N << ", K=" << K << std::endl;
 
