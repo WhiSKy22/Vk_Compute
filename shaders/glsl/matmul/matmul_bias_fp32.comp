@@ -1,0 +1,41 @@
+#version 450
+
+layout(local_size_x_id = 0, local_size_y_id = 1, local_size_z_id = 2) in;
+
+layout(binding = 0) readonly buffer MatrixA {
+    float A[];
+};
+
+layout(binding = 1) readonly buffer MatrixB {
+    float B[];
+};
+
+layout(binding = 2) readonly buffer VectorBias {
+    float Bias[];
+};
+
+layout(binding = 3) writeonly buffer MatrixC {
+    float C[];
+};
+
+layout(push_constant) uniform PushConstants {
+    uint M;  // rows of A and C
+    uint N;  // cols of B and C
+    uint K;  // cols of A, rows of B
+} pc;
+
+void main() {
+    uint row = gl_GlobalInvocationID.y;
+    uint col = gl_GlobalInvocationID.x;
+    
+    if (row >= pc.M || col >= pc.N) return;
+    
+    // Initialize accumulator with Bias
+    float sum = Bias[col];
+    
+    for (uint i = 0; i < pc.K; ++i) {
+        sum += A[row * pc.K + i] * B[i * pc.N + col];
+    }
+    
+    C[row * pc.N + col] = sum;
+}

@@ -1,0 +1,80 @@
+#version 450
+#extension GL_KHR_cooperative_matrix : require
+#extension GL_KHR_memory_scope_semantics : require
+#extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
+#extension GL_EXT_shader_16bit_storage : require
+
+layout(local_size_x_id = 0, local_size_y_id = 1, local_size_z_id = 2) in;
+
+// A is Packed: (M/64) x (K/16) tiles of 64x16
+layout(binding = 0) readonly buffer MatrixA {
+    float16_t A[];
+};
+
+// B is Packed: (K/16) x (N/64) tiles of 16x64
+layout(binding = 1) readonly buffer MatrixB {
+    float16_t B[];
+};
+
+// Bias is Linear: (N)
+layout(binding = 2) readonly buffer BiasBuffer {
+    float16_t Bias[];
+};
+
+// Output C is Linear (Row-Major) for this stage
+layout(binding = 3) writeonly buffer MatrixC {
+    float16_t C[];
+};
+
+layout(push_constant) uniform PushConstants {
+    uint M; // Padded M
+    uint N; // Padded N
+    uint K; // Padded K
+} pc;
+
+const uint COOP_M = 64;
+const uint COOP_N = 64;
+const uint COOP_K = 16;
+
+void main() {
+    uint wgRow = gl_WorkGroupID.y;
+    uint wgCol = gl_WorkGroupID.x;
+    
+    coopmat<float16_t, gl_ScopeSubgroup, COOP_M, COOP_K, gl_MatrixUseA> matA;
+    coopmat<float16_t, gl_ScopeSubgroup, COOP_K, COOP_N, gl_MatrixUseB> matB;
+    coopmat<float16_t, gl_ScopeSubgroup, COOP_M, COOP_N, gl_MatrixUseAccumulator> matC;
+    
+    // --- Bias Fusion ---
+    // Calculate offset in Bias vector for this tile's columns
+    // Current tile covers columns [wgCol * 64, wgCol * 64 + 63]
+    uint biasOffset = wgCol * COOP_N;
+
+    // Load Bias into Accumulator
+    // stride = 0 means we read the same 'row' of memory for every row of the matrix.
+    // Since the layout is RowMajor, this effectively broadcasts the vector [biasOffset...biasOffset+63]
+    // to all 64 rows of matC.
+    coopMatLoad(matC, Bias, biasOffset, 0, gl_CooperativeMatrixLayoutRowMajor);
+    
+    uint tilesK = pc.K / COOP_K;
+    uint tilesN = pc.N / COOP_N;
+    
+    // Standard MatMul Loop
+    for (uint t = 0; t < tilesK; ++t) {
+        // Load A (Packed)
+        uint tileIdxA = wgRow * tilesK + t;
+        uint offsetA = tileIdxA * (COOP_M * COOP_K);
+        coopMatLoad(matA, A, offsetA, COOP_K, gl_CooperativeMatrixLayoutRowMajor);
+        
+        // Load B (Packed)
+        uint tileIdxB = t * tilesN + wgCol;
+        uint offsetB = tileIdxB * (COOP_K * COOP_N);
+        coopMatLoad(matB, B, offsetB, COOP_N, gl_CooperativeMatrixLayoutRowMajor);
+        
+        // Accumulate: C = A * B + C (where initial C is Bias)
+        matC = coopMatMulAdd(matA, matB, matC);
+    }
+    
+    // Store C (Standard Row-Major)
+    uint offsetC = (wgRow * COOP_M) * pc.N + (wgCol * COOP_N);
+    coopMatStore(matC, C, offsetC, pc.N, gl_CooperativeMatrixLayoutRowMajor);
+}
