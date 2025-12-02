@@ -11,5 +11,6 @@ void printApiVersion(uint32_t apiVersion);
 bool verifyFloatResult(const float* gpuResult,
                    const float* refResult,
                    size_t count,
-                   float tolerance = 1e-2f);
+                   float tolerance = 1e-2f,
+                   bool verbose = true);
 } // namespace vkcompute

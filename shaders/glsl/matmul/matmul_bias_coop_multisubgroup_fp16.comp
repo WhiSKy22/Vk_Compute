@@ -1,0 +1,97 @@
+#version 450
+#extension GL_KHR_cooperative_matrix : require
+#extension GL_KHR_memory_scope_semantics : require
+#extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
+#extension GL_EXT_shader_16bit_storage : require
+
+// 配置 Local Size
+// x = subgroupSize (通过特化常量传入)
+// y = 4 (每个Workgroup包含4个Subgroup)
+layout(local_size_x_id = 0, local_size_y_id = 1, local_size_z_id = 2) in;
+
+// A is Packed: (M/64) x (K/16) tiles of 64x16
+layout(binding = 0) readonly buffer MatrixA {
+    float16_t A[];
+};
+
+// B is Packed: (K/16) x (N/64) tiles of 16x64
+layout(binding = 1) readonly buffer MatrixB {
+    float16_t B[];
+};
+
+// Bias is Linear: (N)
+layout(binding = 2) readonly buffer BiasBuffer {
+    float16_t Bias[];
+};
+
+// Output C is Linear (Row-Major)
+layout(binding = 3) writeonly buffer MatrixC {
+    float16_t C[];
+};
+
+layout(push_constant) uniform PushConstants {
+    uint M; // Padded M
+    uint N; // Padded N
+    uint K; // Padded K
+} pc;
+
+const uint COOP_M = 64;
+const uint COOP_N = 64;
+const uint COOP_K = 16;
+
+void main() {
+    // 1. 确定当前线程所属的 Subgroup ID (0..3)
+    // 因为 local_size_x 等于 subgroupSize，所以 gl_LocalInvocationID.y 就是 Subgroup 的索引
+    uint sgID = gl_LocalInvocationID.y;
+
+    // 2. 将 Subgroup 映射到 2x2 的网格中
+    // 0 -> (0,0), 1 -> (0,1), 2 -> (1,0), 3 -> (1,1)
+    uint sgRowOffset = sgID / 2;
+    uint sgColOffset = sgID % 2;
+
+    // 3. 计算全局 Tile 坐标
+    // Workgroup 坐标 (wgCol, wgRow)
+    uint wgRow = gl_WorkGroupID.y;
+    uint wgCol = gl_WorkGroupID.x;
+
+    // 每个 Workgroup 处理 2x2 个 64x64 的块，即 128x128
+    uint tileRow = wgRow * 2 + sgRowOffset;
+    uint tileCol = wgCol * 2 + sgColOffset;
+
+    // 边界检查：确保不越界 (针对 M/N 不是 128 倍数的情况)
+    if (tileRow * COOP_M >= pc.M || tileCol * COOP_N >= pc.N) {
+        return;
+    }
+
+    coopmat<float16_t, gl_ScopeSubgroup, COOP_M, COOP_K, gl_MatrixUseA> matA;
+    coopmat<float16_t, gl_ScopeSubgroup, COOP_K, COOP_N, gl_MatrixUseB> matB;
+    coopmat<float16_t, gl_ScopeSubgroup, COOP_M, COOP_N, gl_MatrixUseAccumulator> matC;
+
+    // --- Bias Fusion ---
+    uint biasOffset = tileCol * COOP_N;
+    coopMatLoad(matC, Bias, biasOffset, 0, gl_CooperativeMatrixLayoutRowMajor);
+
+    uint tilesK = pc.K / COOP_K;
+    uint tilesN = pc.N / COOP_N;
+
+    // --- Main Loop ---
+    for (uint t = 0; t < tilesK; ++t) {
+        // Load A (Packed)
+        // A 的布局是 Block-Linear: Row0_Tile0, Row0_Tile1 ...
+        uint tileIdxA = tileRow * tilesK + t;
+        uint offsetA = tileIdxA * (COOP_M * COOP_K);
+        coopMatLoad(matA, A, offsetA, COOP_K, gl_CooperativeMatrixLayoutRowMajor);
+
+        // Load B (Packed)
+        uint tileIdxB = t * tilesN + tileCol;
+        uint offsetB = tileIdxB * (COOP_K * COOP_N);
+        coopMatLoad(matB, B, offsetB, COOP_N, gl_CooperativeMatrixLayoutRowMajor);
+
+        // Accumulate
+        matC = coopMatMulAdd(matA, matB, matC);
+    }
+
+    // --- Store C ---
+    uint offsetC = (tileRow * COOP_M) * pc.N + (tileCol * COOP_N);
+    coopMatStore(matC, C, offsetC, pc.N, gl_CooperativeMatrixLayoutRowMajor);
+}

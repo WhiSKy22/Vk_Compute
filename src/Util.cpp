@@ -18,7 +18,8 @@ void printApiVersion(uint32_t apiVersion) {
 bool verifyFloatResult(const float* gpuResult, 
                    const float* refResult,
                    size_t count,
-                   float tolerance) {
+                   float tolerance,
+                   bool verbose) { // [Changed] Add verbose param
     float maxAbsError = 0.0f;
     float maxRelError = 0.0f;
     size_t maxAbsErrorIndex = 0;
@@ -39,32 +40,29 @@ bool verifyFloatResult(const float* gpuResult,
         
         if (absError > maxAbsError) {
             maxAbsError = absError;
-            maxAbsErrorIndex = i;
+            maxAbsErrorIndex = i; // Track index
         }
         if (relError > maxRelError) {
             maxRelError = relError;
-            maxRelErrorIndex = i;
+            maxRelErrorIndex = i; // Track index
         }
         
         if (relError > tolerance) {
             errorCount++;
-            if (errorCount <= 5) {  // Print first 5 errors
-                std::cout << "    Error at index " << i << ": GPU=" 
-                          << gpuResult[i] << ", Ref=" << refResult[i] 
-                          << ", abs_diff=" << absError 
-                          << ", rel_error=" << (relError * 100.0f) << "%" << std::endl;
-            }
         }
     }
     
-    std::cout << "  Verification: " << (errorCount == 0 ? "PASSED" : "FAILED") << std::endl;
-    std::cout << "  Max absolute error: " << maxAbsError << " at index " << maxAbsErrorIndex 
-              << ": GPU=" << gpuResult[maxAbsErrorIndex] << ", Ref=" << refResult[maxAbsErrorIndex] << std::endl;
-    std::cout << "  Max relative error: " << (maxRelError * 100.0f) << "% at index " << maxRelErrorIndex 
-              << ": GPU=" << gpuResult[maxRelErrorIndex] << ", Ref=" << refResult[maxRelErrorIndex] << std::endl;
-    if (errorCount > 0) {
-        std::cout << "  Error count: " << errorCount << "/" << count 
-                  << " (tolerance: " << (tolerance * 100.0f) << "%)" << std::endl;
+    // [Changed] Only print if verbose is true
+    if (verbose) {
+        std::cout << "  Verification: " << (errorCount == 0 ? "PASSED" : "FAILED") << std::endl;
+        std::cout << "  Max absolute error: " << maxAbsError << " at index " << maxAbsErrorIndex 
+                  << ": GPU=" << gpuResult[maxAbsErrorIndex] << ", Ref=" << refResult[maxAbsErrorIndex] << std::endl;
+        std::cout << "  Max relative error: " << (maxRelError * 100.0f) << "% at index " << maxRelErrorIndex 
+                  << ": GPU=" << gpuResult[maxRelErrorIndex] << ", Ref=" << refResult[maxRelErrorIndex] << std::endl;
+        if (errorCount > 0) {
+            std::cout << "  Error count: " << errorCount << "/" << count 
+                      << " (tolerance: " << (tolerance * 100.0f) << "%)" << std::endl;
+        }
     }
     
     return errorCount == 0;
