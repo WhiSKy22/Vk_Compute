@@ -3,107 +3,78 @@
 #extension GL_EXT_shader_16bit_storage : require
 #extension GL_EXT_shader_explicit_arithmetic_types_int16 : require
 
-// Tile Size: 32 (M) x 32 (N_out)
-// Each element is a f16vec4 (4x float16)
-// Workgroup: 32 x 8
-layout(local_size_x = 32, local_size_y = 8, local_size_z = 1) in;
+// 使用特化常量 ID 0, 1, 2 来动态设置 local size
+layout(local_size_x_id = 0, local_size_y_id = 1, local_size_z_id = 2) in;
 
-// Input: Result_coop [padM, padN] (Row-Major Padded)
-// We alias this as vec4 for easier loading
-layout(binding = 0) readonly buffer SrcBuffer {
-    f16vec4 SrcVec4[];
-};
-
-// Output: Result_C4 [N/4, M, 4]
-// Effectively N_out x M of vec4s
-layout(binding = 1) writeonly buffer DstBuffer {
-    f16vec4 DstVec4[];
-};
+layout(binding = 0) readonly buffer SrcBuffer { f16vec4 SrcVec4[]; };
+layout(binding = 1) writeonly buffer DstBuffer { f16vec4 DstVec4[]; };
 
 layout(push_constant) uniform PushConstants {
-    uint M;
-    uint N;
-    uint padM;
-    uint padN;
+    uint M; uint N; uint padM; uint padN;
 } pc;
 
-// Shared Memory: 32 rows (M) x 32 cols (N_out)
-// Padding col to 33 to avoid bank conflicts during transpose
-shared f16vec4 smem[32][33];
+shared f16vec4 smem[32][33]; // 保持不变
 
 void main() {
-    // Tile Coordinates
-    // tileID_x maps to N_out blocks
-    // tileID_y maps to M blocks
     uint tileN_out = gl_WorkGroupID.x * 32;
     uint tileM     = gl_WorkGroupID.y * 32;
 
-    uint tid_x = gl_LocalInvocationID.x; // 0..31
-    uint tid_y = gl_LocalInvocationID.y; // 0..7
+    // --- 核心修改：扁平化索引计算 ---
+    // 不再依赖 tid_x/tid_y 的几何形状，而是把整个 Workgroup 看作一维的线程流
+    uint flat_tid = gl_LocalInvocationIndex; 
+    uint total_threads = gl_WorkGroupSize.x * gl_WorkGroupSize.y * gl_WorkGroupSize.z;
+    
+    // 计算每个线程需要处理的元素个数 (Tile大小 32x32 = 1024)
+    // 假设 total_threads = 256，则 loop_count = 4
+    uint loop_count = 1024 / total_threads; 
 
     uint padN_vec4 = pc.padN / 4;
 
-    // --- Step 1: Load from Src (Row-Major) to SMEM ---
-    // We want to load a 32(M) x 32(N_out) tile.
-    // Threads map to (n_out, m_partial).
-    // To keep coalesced reads from Src (Row-Major), threads should be consecutive in N_out (x).
-    // tid_x corresponds to n_out offset.
-    
-    // We loop 4 times to cover 32 rows of M (since local_y is 8)
-    for (uint i = 0; i < 4; ++i) {
-        uint local_m = tid_y + i * 8;
-        uint local_n = tid_x;
+    // --- Step 1: Load (Row-Major) ---
+    // 我们希望读取时是连续的，所以让 flat_tid 映射到连续的内存地址
+    for (uint i = 0; i < loop_count; ++i) {
+        // 逻辑索引：在 32x32 Tile 中的线性偏移 (0..1023)
+        uint tile_linear_idx = flat_tid + i * total_threads;
+        
+        // 映射回 (row, col) 用于 SMEM 存储
+        // Row-Major: 连续的索引对应连续的列
+        uint local_m = tile_linear_idx / 32; // Row
+        uint local_n = tile_linear_idx % 32; // Col
 
         uint global_m = tileM + local_m;
         uint global_n_out = tileN_out + local_n;
 
         f16vec4 val = f16vec4(0.0);
-
         if (global_m < pc.M && (global_n_out * 4) < pc.N) {
-            // Src Index (vec4): global_m * (padN / 4) + global_n_out
-            uint src_idx = global_m * padN_vec4 + global_n_out;
-            val = SrcVec4[src_idx];
+            val = SrcVec4[global_m * padN_vec4 + global_n_out];
         }
-
-        // Store to SMEM [m][n]
         smem[local_m][local_n] = val;
     }
 
     barrier();
 
-    // --- Step 2: Store from SMEM to Dst (N_out Major) ---
-    // We want to write to Dst contiguously.
-    // Dst layout: N_out major. Inner dimension is M.
-    // So threads should be consecutive in M (tid_x should map to M).
-    
-    // Transpose mapping:
-    // tid_x now maps to M offset (0..31)
-    // tid_y now maps to N_out offset (0..7, loop 4 times)
-    
-    for (uint i = 0; i < 4; ++i) {
-        uint local_n = tid_y + i * 8;
-        uint local_m = tid_x;
+    // --- Step 2: Store (N_out Major / Transposed) ---
+    // 输出是 N_out Major，意味着内存中连续的是 M (Row)
+    // 为了实现合并写(Coalesced Write)，我们需要让连续的线程写入连续的 M
+    for (uint i = 0; i < loop_count; ++i) {
+        uint tile_linear_idx = flat_tid + i * total_threads;
+
+        // 这里的映射反过来：
+        // 我们希望 tile_linear_idx 对应输出内存的线性增长
+        // 输出内存结构：[N_out][M]
+        // 所以低位 (local_m) 应该变化最快
+        uint local_n = tile_linear_idx / 32; // High bit -> N_out col
+        uint local_m = tile_linear_idx % 32; // Low bit  -> M row
 
         uint global_n_out = tileN_out + local_n;
         uint global_m = tileM + local_m;
 
         if (global_n_out * 4 < pc.N && global_m < pc.M) {
-            // Read from SMEM [m][n]
-            // Note: Accessing smem[local_m][local_n] here.
-            // Since local_m varies with tid_x, we are accessing column 'local_n' across threads.
-            // With [32][33] declaration, smem[tid_x][const] avoids bank conflicts?
-            // Actually, smem[m][n]. m varies. n is const for the warp.
-            // smem[0][0], smem[1][0], smem[2][0]...
-            // This is strided access (stride 33 * sizeof(vec4)).
-            // Bank conflicts might still occur depending on stride, but padding helps.
+            // 从 SMEM 读取时，需要用 (m, n) 坐标
             f16vec4 val = smem[local_m][local_n];
-
-            // Dst Index (vec4): global_n_out * M + global_m
-            // Note: Dst is tightly packed M (no padding in M dimension usually, or pc.M)
-            // The spec says Result_C4 is N_out x M x 4.
-            // So stride is M vec4s.
-            uint dst_idx = global_n_out * pc.M + global_m;
-            DstVec4[dst_idx] = val;
+            
+            // Dst Index: global_n_out * M + global_m
+            DstVec4[global_n_out * pc.M + global_m] = val;
         }
     }
 }

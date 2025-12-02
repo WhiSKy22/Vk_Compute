@@ -97,7 +97,8 @@ std::vector<float> packMatrixB_Coop(const std::vector<float>& src, uint32_t K, u
 
 int main() {
     try {
-        VkContext ctx(false); 
+        VkContext ctx(false);
+        std::cout << "Device subgroup size is " << ctx.getSubgroupSize() << "." << std::endl;
         if (!ctx.supportsFP16() || !ctx.supportsCoopMat()) {
             std::cerr << "Device does not support FP16 or Cooperative Matrix." << std::endl;
             return -1;
@@ -106,9 +107,9 @@ int main() {
         std::cout << "GPU: " << ctx.physicalDevice() << std::endl;
 
         // 1. Define Dimensions
-        uint32_t M = 1000;
-        uint32_t N = 1000;
-        uint32_t K = 1000;
+        uint32_t M = 4000;
+        uint32_t N = 4000;
+        uint32_t K = 4000;
 
         std::cout << "Problem Size: M=" << M << ", N=" << N << ", K=" << K << std::endl;
 
@@ -224,15 +225,31 @@ int main() {
         uint32_t dispatchX = UP_DIV(N_out, 32);
         uint32_t dispatchY = UP_DIV(M, 32);
 
+        // 动态计算 Local Size
+        // 目标：总线程数保持 256 (32x8 的原始配置)，但让 X 维度对齐 SubgroupSize
+        uint32_t subgroupSize = ctx.getSubgroupSize();
+        uint32_t targetThreadCount = 256;
+        
+        // 确保 subgroupSize 是合理的 (防止获取失败返回0的情况)
+        if (subgroupSize == 0) subgroupSize = 32; 
+
+        uint32_t localX = subgroupSize;
+        // 如果 subgroupSize > 256 (极少见)，则限制为 256
+        if (localX > targetThreadCount) localX = targetThreadCount;
+        
+        uint32_t localY = targetThreadCount / localX;
+        // 确保至少为 1
+        if (localY == 0) localY = 1;
+
         ComputeOpSpec op3Spec{
             "Result_coop_to_c4",
             "shaders/spv",
-            "coop_to_c4",
+            "coop_to_c4", // 确保重新编译了 shader
             {tResult_Coop}, // Input
             {tResult_C4},   // Output
-            {dispatchX, dispatchY, 1}, // CHANGED DISPATCH
+            {dispatchX, dispatchY, 1}, 
             pc3Data,
-            {32, 8, 1}
+            {localX, localY, 1} // 这里传入动态计算的值
         };
         ComputeOp* op3 = runtime.createOp(op3Spec);
 
