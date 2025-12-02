@@ -503,18 +503,20 @@ void VkContext::createCommandPool() {
 }
 
 void VkContext::createDescriptorPool() {
-    std::array<VkDescriptorPoolSize, 2> tempArray;
-    tempArray[0].type = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
-    tempArray[0].descriptorCount = 64;
-    tempArray[1].type = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
-    tempArray[1].descriptorCount = 64;
+    std::vector<VkDescriptorPoolSize> poolSizes = {
+        {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 2000},
+        {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1000},
+        {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 100}
+    };
 
-    VkDescriptorPoolCreateInfo info{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
-    info.poolSizeCount = 2;
-    info.pPoolSizes = tempArray.data();
-    info.maxSets = 64;
+    VkDescriptorPoolCreateInfo poolInfo{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
+    poolInfo.poolSizeCount = static_cast<uint32_t>(poolSizes.size());
+    poolInfo.pPoolSizes = poolSizes.data();
+    poolInfo.maxSets = 2000; 
+    
+    poolInfo.flags = VK_DESCRIPTOR_POOL_CREATE_FREE_DESCRIPTOR_SET_BIT;
 
-    if (vkCreateDescriptorPool(device_, &info, nullptr, &descriptorPool_) != VK_SUCCESS) {
+    if (vkCreateDescriptorPool(device_, &poolInfo, nullptr, &descriptorPool_) != VK_SUCCESS) {
         throw std::runtime_error("Failed descriptor pool");
     }
 }

@@ -6,12 +6,18 @@
 
 layout(local_size_x_id = 0, local_size_y_id = 1, local_size_z_id = 2) in;
 
-// A is Packed: (M/64) x (K/16) tiles of 64x16
+// Specialization constants for Cooperative Matrix dimensions
+// IDs 3, 4, 5 are used to avoid conflict with local_size IDs (0, 1, 2)
+layout(constant_id = 3) const uint COOP_M = 64;
+layout(constant_id = 4) const uint COOP_N = 64;
+layout(constant_id = 5) const uint COOP_K = 16;
+
+// A is Packed: (M/COOP_M) x (K/COOP_K) tiles of COOP_M x COOP_K
 layout(binding = 0) readonly buffer MatrixA {
     float16_t A[];
 };
 
-// B is Packed: (K/16) x (N/64) tiles of 16x64
+// B is Packed: (K/COOP_K) x (N/COOP_N) tiles of COOP_K x COOP_N
 layout(binding = 1) readonly buffer MatrixB {
     float16_t B[];
 };
@@ -31,10 +37,6 @@ layout(push_constant) uniform PushConstants {
     uint N; // Padded N
     uint K; // Padded K
 } pc;
-
-const uint COOP_M = 64;
-const uint COOP_N = 64;
-const uint COOP_K = 16;
 
 void main() {
     uint wgRow = gl_WorkGroupID.y;

@@ -40,10 +40,21 @@ ComputeOp::ComputeOp(const VkContext& ctx, const ComputeOpSpec& spec, Precision 
 }
 
 ComputeOp::~ComputeOp() {
-    if (pipeline_) vkDestroyPipeline(ctx_.device(), pipeline_, nullptr);
-    if (pipelineLayout_) vkDestroyPipelineLayout(ctx_.device(), pipelineLayout_, nullptr);
-    if (descriptorSetLayout_) vkDestroyDescriptorSetLayout(ctx_.device(), descriptorSetLayout_, nullptr);
-    if (shaderModule_) vkDestroyShaderModule(ctx_.device(), shaderModule_, nullptr);
+    if (descriptorSet_ != VK_NULL_HANDLE) {
+        vkFreeDescriptorSets(ctx_.device(), ctx_.descriptorPool(), 1, &descriptorSet_);
+    }
+    if (pipeline_ != VK_NULL_HANDLE) {
+        vkDestroyPipeline(ctx_.device(), pipeline_, nullptr);
+    }
+    if (pipelineLayout_ != VK_NULL_HANDLE) {
+        vkDestroyPipelineLayout(ctx_.device(), pipelineLayout_, nullptr);
+    }
+    if (descriptorSetLayout_ != VK_NULL_HANDLE) {
+        vkDestroyDescriptorSetLayout(ctx_.device(), descriptorSetLayout_, nullptr);
+    }
+    if (shaderModule_ != VK_NULL_HANDLE) {
+        vkDestroyShaderModule(ctx_.device(), shaderModule_, nullptr);
+    }
 }
 
 void ComputeOp::createShaderModule() {
