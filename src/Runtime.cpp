@@ -180,4 +180,29 @@ void Runtime::showPerf() {
     std::cout << "  Total GPU Time: " << totalMs << " ms" << std::endl;
 }
 
+std::vector<PerfStats> Runtime::getPerfStats() {
+    std::vector<PerfStats> stats;
+    if (!timeProfileEnabled_ || currentQueryIdx_ == 0) {
+        return stats;
+    }
+
+    std::vector<uint64_t> results(currentQueryIdx_ * 2);
+    VkResult res = vkGetQueryPoolResults(ctx_.device(), queryPool_, 0, currentQueryIdx_ * 2,
+                                         results.size() * sizeof(uint64_t), results.data(),
+                                         sizeof(uint64_t), VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WAIT_BIT);
+    
+    if (res != VK_SUCCESS) {
+        return stats;
+    }
+
+    float period = ctx_.getTimestampPeriod();
+    for (uint32_t i = 0; i < currentQueryIdx_; ++i) {
+        uint64_t start = results[i * 2];
+        uint64_t end = results[i * 2 + 1];
+        double ms = (end - start) * period / 1000000.0;
+        stats.push_back({perfNames_[i], ms});
+    }
+    return stats;
+}
+
 } // namespace vkcompute

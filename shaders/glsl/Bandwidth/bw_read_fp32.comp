@@ -1,0 +1,40 @@
+#version 450
+
+layout(local_size_x_id = 0) in;
+
+layout(binding = 0) readonly buffer Src { vec4 data[]; };
+layout(binding = 1) writeonly buffer Dst { vec4 result[]; };
+
+layout(push_constant) uniform PushConstants {
+    uint totalVec4;
+} pc;
+
+void main() {
+    // 获取总线程数 (Stride)
+    // 注意：需要确保 C++ 端传入的 totalVec4 足够大，或者在这里做边界检查
+    uint total_threads = gl_NumWorkGroups.x * gl_WorkGroupSize.x;
+    uint tid = gl_GlobalInvocationID.x;
+
+    // 这种方式保证了同一时刻，相邻线程访问相邻内存 (Coalesced)
+    // 第一条指令：T0->[0], T1->[1], T2->[2] ... (完美合并)
+    // 第二条指令：T0->[0+Stride], T1->[1+Stride] ... (完美合并)
+    
+    vec4 sum = vec4(0.0);
+    
+    // 展开 4 次
+    uint idx = tid;
+    if (idx < pc.totalVec4) sum += data[idx];
+    
+    idx += total_threads;
+    if (idx < pc.totalVec4) sum += data[idx];
+
+    idx += total_threads;
+    if (idx < pc.totalVec4) sum += data[idx];
+
+    idx += total_threads;
+    if (idx < pc.totalVec4) sum += data[idx];
+
+    if (sum.x > 99999999.0) {
+        result[tid] = sum;
+    }
+}

@@ -279,6 +279,29 @@ int main() {
 
         runtime.showPerf();
 
+        std::cout << "\nLayout Transform Bandwidth Analysis:" << std::endl;
+        auto stats = runtime.getPerfStats();
+        for (const auto& stat : stats) {
+            if (stat.name == "A_c4_to_coop") {
+                // Op1: Read A_C4 -> Write A_Coop
+                // Bandwidth = (Read Bytes + Write Bytes) / Time
+                double totalBytes = (double)tA_C4->size() + (double)tA_Coop->size();
+                double gb = totalBytes / (1024.0 * 1024.0 * 1024.0);
+                double sec = stat.durationMs / 1000.0;
+                std::cout << "  [A_c4_to_coop]      Time: " << stat.durationMs << " ms, BW: " 
+                          << (gb / sec) << " GB/s" << std::endl;
+            } 
+            else if (stat.name == "Result_coop_to_c4") {
+                // Op3: Read Result_Coop -> Write Result_C4
+                double totalBytes = (double)tResult_Coop->size() + (double)tResult_C4->size();
+                double gb = totalBytes / (1024.0 * 1024.0 * 1024.0);
+                double sec = stat.durationMs / 1000.0;
+                std::cout << "  [Result_coop_to_c4] Time: " << stat.durationMs << " ms, BW: " 
+                          << (gb / sec) << " GB/s" << std::endl;
+            }
+        }
+        std::cout << "----------------------------------------" << std::endl;
+
         // 9. Verify
         std::vector<float> resultC4(tResult_C4->elementCount());
         runtime.loadOutput(*tResult_C4, resultC4.data(), resultC4.size() * sizeof(float));

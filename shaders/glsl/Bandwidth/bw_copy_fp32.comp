@@ -1,0 +1,35 @@
+#version 450
+layout(local_size_x_id = 0) in;
+
+layout(binding = 0) readonly buffer Src { vec4 src[]; };
+layout(binding = 1) writeonly buffer Dst { vec4 dst[]; };
+
+layout(push_constant) uniform PushConstants {
+    uint totalVec4;
+} pc;
+
+void main() {
+    uint total_threads = gl_NumWorkGroups.x * gl_WorkGroupSize.x;
+    uint tid = gl_GlobalInvocationID.x;
+    
+    // 预计算 4 个索引位置
+    uint idx0 = tid;
+    uint idx1 = idx0 + total_threads;
+    uint idx2 = idx1 + total_threads;
+    uint idx3 = idx2 + total_threads;
+
+    vec4 v0, v1, v2, v3;
+
+    // --- Phase 1: Vectorized Loads (Coalesced) ---
+    // 连续发起读取请求，利用指令级并行掩盖 DRAM 延迟
+    if (idx0 < pc.totalVec4) v0 = src[idx0];
+    if (idx1 < pc.totalVec4) v1 = src[idx1];
+    if (idx2 < pc.totalVec4) v2 = src[idx2];
+    if (idx3 < pc.totalVec4) v3 = src[idx3];
+
+    // --- Phase 2: Vectorized Stores (Coalesced) ---
+    if (idx0 < pc.totalVec4) dst[idx0] = v0;
+    if (idx1 < pc.totalVec4) dst[idx1] = v1;
+    if (idx2 < pc.totalVec4) dst[idx2] = v2;
+    if (idx3 < pc.totalVec4) dst[idx3] = v3;
+}

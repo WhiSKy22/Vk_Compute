@@ -6,6 +6,12 @@
 #include <vector>
 
 namespace vkcompute {
+
+struct PerfStats {
+    std::string name;
+    double durationMs;
+};
+
 class Runtime {
 public:
     explicit Runtime(const VkContext& ctx);
@@ -21,6 +27,8 @@ public:
     void loadOutput(const Tensor& tensor, void* dst, size_t bytes) const;
     void inference();
     void showPerf();
+    std::vector<PerfStats> getPerfStats();
+
     void enableTimeProfile(bool enable = true) {
         timeProfileEnabled_ = enable;
     }

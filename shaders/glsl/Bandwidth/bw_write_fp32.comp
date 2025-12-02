@@ -1,0 +1,29 @@
+#version 450
+layout(local_size_x_id = 0) in;
+
+layout(binding = 0) writeonly buffer Dst { vec4 data[]; };
+
+layout(push_constant) uniform PushConstants {
+    uint totalVec4;
+} pc;
+
+void main() {
+    // 跨步大小 = 总线程数
+    uint total_threads = gl_NumWorkGroups.x * gl_WorkGroupSize.x;
+    uint tid = gl_GlobalInvocationID.x;
+
+    // 构造一个写入值
+    vec4 val = vec4(float(tid), 1.0, 2.0, 3.0);
+
+    uint idx = tid;
+    if (idx < pc.totalVec4) data[idx] = val;
+    
+    idx += total_threads;
+    if (idx < pc.totalVec4) data[idx] = val;
+
+    idx += total_threads;
+    if (idx < pc.totalVec4) data[idx] = val;
+
+    idx += total_threads;
+    if (idx < pc.totalVec4) data[idx] = val;
+}
