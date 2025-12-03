@@ -170,14 +170,23 @@ int main() {
         // Activation Mode: 0=None, 1=ReLU, 2=ReLU6
         int activationMode = 0;
 
+        // Restore dynamic local size calculation
+        uint32_t subgroupSize = ctx.getSubgroupSize();
+        uint32_t targetThreadCount = 256;
+        if (subgroupSize == 0) subgroupSize = 32; 
+        uint32_t localX = subgroupSize;
+        if (localX > targetThreadCount) localX = targetThreadCount;
+        uint32_t localY = targetThreadCount / localX;
+        if (localY == 0) localY = 1;
+
         ComputeOpSpec op3Spec{
             "coop_to_c4_relu", 
             "shaders/spv", 
             "coop_to_c4", // 使用修改后的 shader
             {tResult_Coop}, {tResult_C4},
-            {padN / 128, padM / 32, 1}, // 注意：这里假设 workgroup size 调整过，或者沿用之前的逻辑
+            {padN / 32, padM / 32, 1}, // Restore original dispatch size
             pc3Data,
-            {256, 1, 1}, // Local Size
+            {localX, localY, 1}, // Restore original local size
             {{3, activationMode}}     // Specialization Constant ID 3
         };
         ComputeOp* op3 = runtime.createOp(op3Spec);
