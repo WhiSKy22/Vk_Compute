@@ -6,6 +6,9 @@
 // 使用特化常量 ID 0, 1, 2 来动态设置 local size
 layout(local_size_x_id = 0, local_size_y_id = 1, local_size_z_id = 2) in;
 
+// 新增特化常量：0=None, 1=ReLU, 2=ReLU6
+layout(constant_id = 3) const uint ACTIVATION = 0;
+
 layout(binding = 0) readonly buffer SrcBuffer { f16vec4 SrcVec4[]; };
 layout(binding = 1) writeonly buffer DstBuffer { f16vec4 DstVec4[]; };
 
@@ -53,7 +56,7 @@ void main() {
 
     barrier();
 
-    // --- Step 2: Store (N_out Major / Transposed) ---
+    // --- Step 2: Store (N_out Major / Transposed) WITH ACTIVATION ---
     // 输出是 N_out Major，意味着内存中连续的是 M (Row)
     // 为了实现合并写(Coalesced Write)，我们需要让连续的线程写入连续的 M
     for (uint i = 0; i < loop_count; ++i) {
@@ -70,10 +73,15 @@ void main() {
         uint global_m = tileM + local_m;
 
         if (global_n_out * 4 < pc.N && global_m < pc.M) {
-            // 从 SMEM 读取时，需要用 (m, n) 坐标
             f16vec4 val = smem[local_m][local_n];
             
-            // Dst Index: global_n_out * M + global_m
+            // f16vec4 的 max/min 是逐分量操作，非常高效
+            if (ACTIVATION == 1) { // ReLU
+                val = max(val, f16vec4(0.0));
+            } else if (ACTIVATION == 2) { // ReLU6
+                val = min(max(val, f16vec4(0.0)), f16vec4(6.0));
+            }
+
             DstVec4[global_n_out * pc.M + global_m] = val;
         }
     }

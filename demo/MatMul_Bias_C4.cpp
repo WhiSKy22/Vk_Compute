@@ -161,26 +161,24 @@ int main() {
         };
         ComputeOp* op2 = runtime.createOp(op2Spec);
 
-        // Op 3: Coop -> C4 (Result)
+        // Op 3: Coop -> C4 (Result) + ReLU Fusion
         struct PushConstsY { uint M; uint N; uint padM; uint padN; };
         std::vector<uint8_t> pc3Data(sizeof(PushConstsY));
         PushConstsY pc3{M, N, padM, padN};
         std::memcpy(pc3Data.data(), &pc3, sizeof(PushConstsY));
 
-        // Dynamic local size calculation
-        uint32_t subgroupSize = ctx.getSubgroupSize();
-        uint32_t targetThreadCount = 256;
-        if (subgroupSize == 0) subgroupSize = 32; 
-        uint32_t localX = subgroupSize;
-        if (localX > targetThreadCount) localX = targetThreadCount;
-        uint32_t localY = targetThreadCount / localX;
-        if (localY == 0) localY = 1;
+        // Activation Mode: 0=None, 1=ReLU, 2=ReLU6
+        int activationMode = 0;
 
         ComputeOpSpec op3Spec{
-            "coop_to_c4", "shaders/spv", "coop_to_c4",
+            "coop_to_c4_relu", 
+            "shaders/spv", 
+            "coop_to_c4", // 使用修改后的 shader
             {tResult_Coop}, {tResult_C4},
-            {padN / 32, padM / 32, 1}, pc3Data,
-            {localX, localY, 1}
+            {padN / 128, padM / 32, 1}, // 注意：这里假设 workgroup size 调整过，或者沿用之前的逻辑
+            pc3Data,
+            {256, 1, 1}, // Local Size
+            {{3, activationMode}}     // Specialization Constant ID 3
         };
         ComputeOp* op3 = runtime.createOp(op3Spec);
 
@@ -255,6 +253,18 @@ int main() {
             
             refRuntime.inference();
             refRuntime.loadOutput(*tC, refResult.data(), refResult.size() * sizeof(float));
+
+            // Apply Activation manually on CPU for reference to match the fused operator
+            if (activationMode == 1) { // ReLU
+                for (auto& v : refResult) {
+                    if (v < 0.0f) v = 0.0f;
+                }
+            } else if (activationMode == 2) { // ReLU6
+                for (auto& v : refResult) {
+                    if (v < 0.0f) v = 0.0f;
+                    if (v > 6.0f) v = 6.0f;
+                }
+            }
         }
 
         verifyFloatResult(gpuResult.data(), refResult.data(), M * N, 1e-2f);
