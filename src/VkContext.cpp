@@ -220,173 +220,140 @@ bool VkContext::checkValidationLayerSupport() const {
     return true;
 }
 
-bool VkContext::checkFP16Support(VkPhysicalDevice device) {
-    fp16ViaKHR_ = false;
-    enabledVulkan11Features_ = {};
-    enabledVulkan12Features_ = {};
-    enabledVulkan11Features_.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_FEATURES;
-    enabledVulkan12Features_.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES;
-
-    PFN_vkGetPhysicalDeviceFeatures2 getFeatures2 =
-        reinterpret_cast<PFN_vkGetPhysicalDeviceFeatures2>(vkGetInstanceProcAddr(instance_, "vkGetPhysicalDeviceFeatures2"));
-    if (!getFeatures2) {
-        getFeatures2 = reinterpret_cast<PFN_vkGetPhysicalDeviceFeatures2>(vkGetInstanceProcAddr(instance_, "vkGetPhysicalDeviceFeatures2KHR"));
+// Helper to load vkGetPhysicalDeviceFeatures2
+static PFN_vkGetPhysicalDeviceFeatures2 loadGetPhysicalDeviceFeatures2(VkInstance instance) {
+    auto func = reinterpret_cast<PFN_vkGetPhysicalDeviceFeatures2>(
+        vkGetInstanceProcAddr(instance, "vkGetPhysicalDeviceFeatures2"));
+    if (!func) {
+        func = reinterpret_cast<PFN_vkGetPhysicalDeviceFeatures2>(
+            vkGetInstanceProcAddr(instance, "vkGetPhysicalDeviceFeatures2KHR"));
     }
-    if (!getFeatures2) {
-        printf("Failed to get PFN for vkGetPhysicalDeviceFeatures2.\n");
-        return false;
-    }
-
-
-    VkPhysicalDeviceFeatures2 features2{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2};
-    enabledVulkan12Features_.pNext = &enabledVulkan11Features_;
-    features2.pNext = &enabledVulkan12Features_;
-    getFeatures2(device, &features2);
-
-    if (enabledVulkan12Features_.shaderFloat16 == VK_TRUE &&
-        enabledVulkan11Features_.storageBuffer16BitAccess == VK_TRUE) {
-        enabledVulkan12Features_.pNext = &enabledVulkan11Features_;
-        return true;
-    }
-
-    // Check for required extensions
-    uint32_t extCount = 0;
-    vkEnumerateDeviceExtensionProperties(device, nullptr, &extCount, nullptr);
-    std::vector<VkExtensionProperties> availableExts(extCount);
-    vkEnumerateDeviceExtensionProperties(device, nullptr, &extCount, availableExts.data());
-
-    auto hasExt = [&](const char* name) {
-        return std::any_of(availableExts.begin(), availableExts.end(),
-                           [&](const VkExtensionProperties& ext) {
-                               return std::strcmp(ext.extensionName, name) == 0;
-                           });
-    };
-
-    bool hasShaderFloat16 = hasExt(VK_KHR_SHADER_FLOAT16_INT8_EXTENSION_NAME);
-    bool has16BitStorage = hasExt(VK_KHR_16BIT_STORAGE_EXTENSION_NAME);
-
-    if (!hasShaderFloat16 || !has16BitStorage) {
-        return false;
-    }
-
-    VkPhysicalDeviceShaderFloat16Int8Features float16Features{
-        VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_FLOAT16_INT8_FEATURES};
-    VkPhysicalDevice16BitStorageFeatures storage16Features{
-        VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_16BIT_STORAGE_FEATURES};
-
-    float16Features.pNext = &storage16Features;
-    features2.pNext = &float16Features;
-    getFeatures2(device, &features2);
-
-    fp16ViaKHR_ = true;
-    return float16Features.shaderFloat16 == VK_TRUE &&
-           storage16Features.storageBuffer16BitAccess == VK_TRUE;
+    return func;
 }
 
-bool VkContext::checkCoopMatSupport(VkPhysicalDevice device) {
-    supportsCoopMat_ = false;
-    enabledCoopMatFeatures_ = {};
-    enabledCoopMatFeatures_.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_COOPERATIVE_MATRIX_FEATURES_KHR;
+void VkContext::checkFP16Support(VkPhysicalDevice device) {
+    supportsFP16_ = false;
+    fp16ViaKHR_ = false;
+    auto getFeatures2 = loadGetPhysicalDeviceFeatures2(instance_);
+    if (!getFeatures2) return;
 
-    // Check for required extension
+    // 1. Try Vulkan 1.2 Core approach
+    {
+        VkPhysicalDeviceVulkan11Features vk11 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_FEATURES};
+        VkPhysicalDeviceVulkan12Features vk12 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES};
+        vk12.pNext = &vk11;
+        
+        VkPhysicalDeviceFeatures2 features2{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2};
+        features2.pNext = &vk12;
+        
+        getFeatures2(device, &features2);
+
+        if (vk12.shaderFloat16 == VK_TRUE && vk11.storageBuffer16BitAccess == VK_TRUE) {
+            supportsFP16_ = true;
+            return; // Native 1.2 support found
+        }
+    }
+
+    // 2. Try KHR Extension approach
+    {
+        // Check extensions first
+        uint32_t extCount = 0;
+        vkEnumerateDeviceExtensionProperties(device, nullptr, &extCount, nullptr);
+        std::vector<VkExtensionProperties> availableExts(extCount);
+        vkEnumerateDeviceExtensionProperties(device, nullptr, &extCount, availableExts.data());
+
+        auto hasExt = [&](const char* name) {
+            return std::any_of(availableExts.begin(), availableExts.end(),
+                            [&](const VkExtensionProperties& ext) {
+                                return std::strcmp(ext.extensionName, name) == 0;
+                            });
+        };
+
+        if (!hasExt(VK_KHR_SHADER_FLOAT16_INT8_EXTENSION_NAME) || 
+            !hasExt(VK_KHR_16BIT_STORAGE_EXTENSION_NAME)) {
+            return;
+        }
+
+        // Check features
+        VkPhysicalDeviceShaderFloat16Int8Features khrFloat16 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_FLOAT16_INT8_FEATURES};
+        VkPhysicalDevice16BitStorageFeatures khrStorage = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_16BIT_STORAGE_FEATURES};
+        khrFloat16.pNext = &khrStorage;
+
+        VkPhysicalDeviceFeatures2 features2{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2};
+        features2.pNext = &khrFloat16;
+
+        getFeatures2(device, &features2);
+
+        if (khrFloat16.shaderFloat16 == VK_TRUE && khrStorage.storageBuffer16BitAccess == VK_TRUE) {
+            fp16ViaKHR_ = true;
+            supportsFP16_ = true;
+            return;
+        }
+    }
+
+    return;
+}
+
+void VkContext::checkCoopMatSupport(VkPhysicalDevice device) {
+    supportsCoopMat_ = false;
+    
+    // 1. Check Extension
     uint32_t extCount = 0;
     vkEnumerateDeviceExtensionProperties(device, nullptr, &extCount, nullptr);
     std::vector<VkExtensionProperties> availableExts(extCount);
     vkEnumerateDeviceExtensionProperties(device, nullptr, &extCount, availableExts.data());
 
-    auto hasExt = [&](const char* name) {
-        return std::any_of(availableExts.begin(), availableExts.end(),
-                           [&](const VkExtensionProperties& ext) {
-                               return std::strcmp(ext.extensionName, name) == 0;
-                           });
-    };
+    bool hasCoopMatExt = std::any_of(availableExts.begin(), availableExts.end(),
+        [](const VkExtensionProperties& ext) {
+            return std::strcmp(ext.extensionName, VK_KHR_COOPERATIVE_MATRIX_EXTENSION_NAME) == 0;
+        });
 
-    if (!hasExt(VK_KHR_COOPERATIVE_MATRIX_EXTENSION_NAME)) {
-        return false;
-    }
+    if (!hasCoopMatExt) return;
 
-    // Check feature support
-    PFN_vkGetPhysicalDeviceFeatures2 getFeatures2 =
-        reinterpret_cast<PFN_vkGetPhysicalDeviceFeatures2>(
-            vkGetInstanceProcAddr(instance_, "vkGetPhysicalDeviceFeatures2"));
-    if (!getFeatures2) {
-        getFeatures2 = reinterpret_cast<PFN_vkGetPhysicalDeviceFeatures2>(
-            vkGetInstanceProcAddr(instance_, "vkGetPhysicalDeviceFeatures2KHR"));
-    }
-    if (!getFeatures2) {
-        return false;
-    }
+    // 2. Check Feature
+    auto getFeatures2 = loadGetPhysicalDeviceFeatures2(instance_);
+    if (!getFeatures2) return;
 
-    VkPhysicalDeviceFeatures2 features2{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2};
     VkPhysicalDeviceCooperativeMatrixFeaturesKHR coopMatFeatures{
         VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_COOPERATIVE_MATRIX_FEATURES_KHR};
-    features2.pNext = &coopMatFeatures;
     
+    VkPhysicalDeviceFeatures2 features2{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2};
+    features2.pNext = &coopMatFeatures;
     getFeatures2(device, &features2);
 
-    supportsCoopMat_ = (coopMatFeatures.cooperativeMatrix == VK_TRUE);
-    if (supportsCoopMat_) {
-        enabledCoopMatFeatures_.cooperativeMatrix = VK_TRUE;
-    } else {
-        return false;
-    }
+    if (coopMatFeatures.cooperativeMatrix != VK_TRUE) return;
 
+    // 3. Query Properties (Shapes)
     auto fpGetCoopMat = reinterpret_cast<PFN_vkGetPhysicalDeviceCooperativeMatrixPropertiesKHR>(
             vkGetInstanceProcAddr(instance_, "vkGetPhysicalDeviceCooperativeMatrixPropertiesKHR"));
 
+    if (!fpGetCoopMat) return;
+
     uint32_t propCount = 0;
-    if (fpGetCoopMat(device, &propCount, nullptr) != VK_SUCCESS || propCount == 0) {
-        return false;
-    }
+    if (fpGetCoopMat(device, &propCount, nullptr) != VK_SUCCESS || propCount == 0) return;
 
     std::vector<VkCooperativeMatrixPropertiesKHR> props(propCount);
     for (auto& p : props) {
         p.sType = VK_STRUCTURE_TYPE_COOPERATIVE_MATRIX_PROPERTIES_KHR;
         p.pNext = nullptr;
     }
+    fpGetCoopMat(device, &propCount, props.data());
 
-    if (fpGetCoopMat(device, &propCount, props.data()) != VK_SUCCESS) {
-        return false;
-    }
+    fp16CoopMatShape_.clear();
+    fp32CoopMatShape_.clear();
 
     for (const auto & p : props) {
-        if (p.AType == VK_COMPONENT_TYPE_FLOAT16_KHR &&
-            p.BType == VK_COMPONENT_TYPE_FLOAT16_KHR &&
-            p.CType == VK_COMPONENT_TYPE_FLOAT16_KHR &&
-            p.ResultType == VK_COMPONENT_TYPE_FLOAT16_KHR &&
-            p.saturatingAccumulation == VK_FALSE &&
-            p.scope == VK_SCOPE_SUBGROUP_KHR) {
-            fp16CoopMatShape_.push_back({p.MSize, p.NSize, p.KSize});
-        }
-        if (p.AType == VK_COMPONENT_TYPE_FLOAT32_KHR &&
-            p.BType == VK_COMPONENT_TYPE_FLOAT32_KHR &&
-            p.CType == VK_COMPONENT_TYPE_FLOAT32_KHR &&
-            p.ResultType == VK_COMPONENT_TYPE_FLOAT32_KHR &&
-            p.saturatingAccumulation == VK_FALSE &&
-            p.scope == VK_SCOPE_SUBGROUP_KHR) {
-            fp32CoopMatShape_.push_back({p.MSize, p.NSize, p.KSize});
-        }
+        if (p.scope != VK_SCOPE_SUBGROUP_KHR || p.saturatingAccumulation != VK_FALSE) continue;
+
+        bool isFP16 = (p.AType == VK_COMPONENT_TYPE_FLOAT16_KHR && p.ResultType == VK_COMPONENT_TYPE_FLOAT16_KHR);
+        bool isFP32 = (p.AType == VK_COMPONENT_TYPE_FLOAT32_KHR && p.ResultType == VK_COMPONENT_TYPE_FLOAT32_KHR);
+
+        if (isFP16) fp16CoopMatShape_.push_back({p.MSize, p.NSize, p.KSize});
+        if (isFP32) fp32CoopMatShape_.push_back({p.MSize, p.NSize, p.KSize});
     }
 
-    // if (!fp16CoopMatShape_.empty()) {
-    //     printf("FP16 cooperative matrix shapes found (%zu):\n", fp16CoopMatShape_.size());
-    //     for (const auto &s : fp16CoopMatShape_) {
-    //         printf("  M=%u N=%u K=%u\n", s[0], s[1], s[2]);
-    //     }
-    // } else {
-    //     printf("No FP16 cooperative matrix shapes found.\n");
-    // }
-
-    // if (!fp32CoopMatShape_.empty()) {
-    //     printf("FP32 cooperative matrix shapes found (%zu):\n", fp32CoopMatShape_.size());
-    //     for (const auto &s : fp32CoopMatShape_) {
-    //         printf("  M=%u N=%u K=%u\n", s[0], s[1], s[2]);
-    //     }
-    // } else {
-    //     printf("No FP32 cooperative matrix shapes found.\n");
-    // }
-
-    return true;
+    supportsCoopMat_ = true;
+    return;
 }
 
 void VkContext::pickPhysicalDevice() {
@@ -405,8 +372,8 @@ void VkContext::pickPhysicalDevice() {
             timestampPeriod_ = props.limits.timestampPeriod;
 
             querySubgroupProperties(dev);
-            supportsFP16_ = checkFP16Support(dev);
-            supportsCoopMat_ = checkCoopMatSupport(dev);
+            checkFP16Support(dev);
+            checkCoopMatSupport(dev);
             return;
         }
     }
@@ -421,61 +388,55 @@ void VkContext::createDevice() {
     queueInfo.pQueuePriorities = &priority;
 
     std::vector<const char*> deviceExtensions;
-    VkPhysicalDeviceFeatures2 features2{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2};
-    void* nextChain = nullptr;
+    void* pNextChain = nullptr;
 
-    VkPhysicalDeviceShaderFloat16Int8Features float16Features{
-        VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_FLOAT16_INT8_FEATURES};
-    VkPhysicalDevice16BitStorageFeatures storage16Features{
-        VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_16BIT_STORAGE_FEATURES};
+    // Reset all feature structs
+    enabledVulkan11Features_ = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_FEATURES};
+    enabledVulkan12Features_ = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES};
+    enabledShaderFloat16Int8Features_ = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_FLOAT16_INT8_FEATURES};
+    enabled16BitStorageFeatures_ = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_16BIT_STORAGE_FEATURES};
+    enabledCoopMatFeatures_ = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_COOPERATIVE_MATRIX_FEATURES_KHR};
 
-    void* lastInChain = nullptr;
-
+    // --- Configure FP16 ---
     if (supportsFP16_) {
         if (fp16ViaKHR_) {
             deviceExtensions.push_back(VK_KHR_SHADER_FLOAT16_INT8_EXTENSION_NAME);
             deviceExtensions.push_back(VK_KHR_16BIT_STORAGE_EXTENSION_NAME);
 
-            float16Features.shaderFloat16 = VK_TRUE;
-            float16Features.pNext = &storage16Features;
+            enabledShaderFloat16Int8Features_.shaderFloat16 = VK_TRUE;
+            enabled16BitStorageFeatures_.storageBuffer16BitAccess = VK_TRUE;
 
-            storage16Features.storageBuffer16BitAccess = VK_TRUE;
-            storage16Features.pNext = nullptr;
-
-            lastInChain = &float16Features;
+            // Chain KHR structs
+            enabledShaderFloat16Int8Features_.pNext = pNextChain;
+            pNextChain = &enabledShaderFloat16Int8Features_;
+            
+            enabled16BitStorageFeatures_.pNext = pNextChain;
+            pNextChain = &enabled16BitStorageFeatures_;
         } else {
-            enabledVulkan12Features_.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES;
-            enabledVulkan12Features_.pNext = &enabledVulkan11Features_;
+            // Core 1.2
             enabledVulkan12Features_.shaderFloat16 = VK_TRUE;
-
-            enabledVulkan11Features_.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_FEATURES;
-            enabledVulkan11Features_.pNext = nullptr;
             enabledVulkan11Features_.storageBuffer16BitAccess = VK_TRUE;
 
-            lastInChain = &enabledVulkan12Features_;
+            // Chain Core structs
+            enabledVulkan12Features_.pNext = pNextChain;
+            pNextChain = &enabledVulkan12Features_;
+
+            enabledVulkan11Features_.pNext = pNextChain;
+            pNextChain = &enabledVulkan11Features_;
         }
     }
 
+    // --- Configure CoopMat ---
     if (supportsCoopMat_) {
         deviceExtensions.push_back(VK_KHR_COOPERATIVE_MATRIX_EXTENSION_NAME);
-        
-        if (lastInChain) {
-            if (fp16ViaKHR_) {
-                storage16Features.pNext = &enabledCoopMatFeatures_;
-            } else {
-                enabledVulkan11Features_.pNext = &enabledCoopMatFeatures_;
-            }
-            enabledCoopMatFeatures_.pNext = nullptr;
-        } else {
-            lastInChain = &enabledCoopMatFeatures_;
-            enabledCoopMatFeatures_.pNext = nullptr;
-        }
+        enabledCoopMatFeatures_.cooperativeMatrix = VK_TRUE;
+
+        enabledCoopMatFeatures_.pNext = pNextChain;
+        pNextChain = &enabledCoopMatFeatures_;
     }
 
-    if (lastInChain) {
-        features2.pNext = lastInChain;
-        nextChain = &features2;
-    }
+    VkPhysicalDeviceFeatures2 features2{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2};
+    features2.pNext = pNextChain;
 
     VkDeviceCreateInfo createInfo{VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO};
     createInfo.queueCreateInfoCount = 1;
@@ -483,7 +444,7 @@ void VkContext::createDevice() {
     createInfo.enabledExtensionCount = static_cast<uint32_t>(deviceExtensions.size());
     createInfo.ppEnabledExtensionNames = deviceExtensions.empty() ? nullptr : deviceExtensions.data();
     createInfo.pEnabledFeatures = nullptr;
-    createInfo.pNext = nextChain;
+    createInfo.pNext = &features2;
 
     if (vkCreateDevice(physicalDevice_, &createInfo, nullptr, &device_) != VK_SUCCESS) {
         throw std::runtime_error("Failed to create device");

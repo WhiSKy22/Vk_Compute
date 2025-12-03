@@ -42,27 +42,31 @@ private:
     void findQueueFamily(VkPhysicalDevice dev);
     void pickPhysicalDevice();
     void createDevice();
-    bool checkFP16Support(VkPhysicalDevice device);
-    bool checkCoopMatSupport(VkPhysicalDevice device);
+    void checkFP16Support(VkPhysicalDevice device);
+    void checkCoopMatSupport(VkPhysicalDevice device);
     VkPhysicalDevice physicalDevice_{VK_NULL_HANDLE};
     VkDevice device_{VK_NULL_HANDLE};
     QueueFamilyIndex queueFamilyIndex_{};
     VkQueue computeQueue_{VK_NULL_HANDLE};
     float timestampPeriod_{1.0f};
 
-// FP16
+// FP16 & Features
 private:
     bool supportsFP16_{false};
     bool fp16ViaKHR_{false};
+    // Store feature structs as members to ensure lifetime during device creation
     VkPhysicalDeviceVulkan11Features enabledVulkan11Features_{};
     VkPhysicalDeviceVulkan12Features enabledVulkan12Features_{};
-    VkPhysicalDeviceCooperativeMatrixFeaturesKHR enabledCoopMatFeatures_{};
+    // KHR fallback features
+    VkPhysicalDeviceShaderFloat16Int8Features enabledShaderFloat16Int8Features_{};
+    VkPhysicalDevice16BitStorageFeatures enabled16BitStorageFeatures_{};
 
 // CoopMat
 private:
     bool supportsCoopMat_{false};
     std::vector<std::vector<uint32_t>> fp32CoopMatShape_;
     std::vector<std::vector<uint32_t>> fp16CoopMatShape_;
+    VkPhysicalDeviceCooperativeMatrixFeaturesKHR enabledCoopMatFeatures_{};
 
 // Subgroup
 private:
