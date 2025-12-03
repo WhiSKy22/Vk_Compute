@@ -188,7 +188,11 @@ int main() {
             {tA_Coop},   // Output
             {padK / 16, padM / 64, 1}, // Dispatch
             pc1Data,
-            {64, 1, 1} // Local Size
+            {64, 1, 1}, // Local Size
+            {
+                {3, 64}, // TILE_M
+                {4, 16}  // TILE_K
+            }
         };
         ComputeOp* op1 = runtime.createOp(op1Spec);
 

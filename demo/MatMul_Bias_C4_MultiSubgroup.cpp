@@ -136,7 +136,11 @@ PerfResult runBenchmark(VkContext& ctx,
     ComputeOpSpec op1Spec{
         "c4_to_coop", "shaders/spv", "c4_to_coop",
         {tA_C4}, {tA_Coop},
-        {padK / 16, padM / 64, 1}, pc1Data
+        {padK / 16, padM / 64, 1}, pc1Data,
+        {64, 1, 1}, // Local Size
+        {
+            {3, 64},
+        }
     };
     ComputeOp* op1 = runtime.createOp(op1Spec);
 

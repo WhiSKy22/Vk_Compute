@@ -136,10 +136,22 @@ int main() {
         PushConstsX pc1{M, K, padM, padK};
         std::memcpy(pc1Data.data(), &pc1, sizeof(PushConstsX));
 
+        // Configurable Tile Sizes for Transfer
+        uint32_t transTileM = 64;
+        uint32_t transTileK = 16;
+        uint32_t transLocalX = 64;
+
         ComputeOpSpec op1Spec{
             "c4_to_coop", "shaders/spv", "c4_to_coop",
             {tA_C4}, {tA_Coop},
-            {padK / 16, padM / 64, 1}, pc1Data
+            {padK / transTileK, padM / transTileM, 1}, // Dynamic dispatch based on tile size
+            pc1Data,
+            {transLocalX, 1, 1}, // Local size
+            {
+                // ID 0, 1, 2 are reserved/overwritten by localSize in ComputeOp
+                {3, transTileM},  // TILE_M
+                {4, transTileK}   // TILE_K
+            }
         };
         ComputeOp* op1 = runtime.createOp(op1Spec);
 

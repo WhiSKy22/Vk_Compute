@@ -2,16 +2,22 @@
 #extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
 #extension GL_EXT_shader_16bit_storage : require
 
-// Map workgroup to one 64x16 tile of A_coop
-// Dispatch: (K_pad / 16, M_pad / 64, 1)
-layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+// Map workgroup to one TILE_M x TILE_K tile of A_coop
+// Dispatch: (K_pad / TILE_K, M_pad / TILE_M, 1)
+// 使用 ID 0 控制线程组大小
+layout(local_size_x_id = 0, local_size_y = 1, local_size_z = 1) in;
+
+// 新增特化常量：Tile 尺寸
+// [Fix] Change IDs to 3 and 4 to avoid conflict with local_size_y (ID 1) and local_size_z (ID 2)
+layout(constant_id = 3) const uint TILE_M = 64;
+layout(constant_id = 4) const uint TILE_K = 16;
 
 // Input: A_c4 [K/4, M, 4]
 layout(binding = 0) readonly buffer SrcBuffer {
     float16_t Src[];
 };
 
-// Output: A_coop [M_pad/64, K_pad/16, 64, 16] (Block-Linear)
+// Output: A_coop [M_pad/TILE_M, K_pad/TILE_K, TILE_M, TILE_K] (Block-Linear)
 layout(binding = 1) writeonly buffer DstBuffer {
     float16_t Dst[];
 };
@@ -23,70 +29,66 @@ layout(push_constant) uniform PushConstants {
     uint padK;
 } pc;
 
-// Shared memory to stage the tile (64 rows x 16 cols = 1024 elements)
-shared float16_t smem[1024];
+// Shared memory 大小由特化常量决定
+shared float16_t smem[TILE_M * TILE_K];
 
 void main() {
     uint tileID_K = gl_WorkGroupID.x;
     uint tileID_M = gl_WorkGroupID.y;
     uint tid = gl_LocalInvocationID.x;
+    uint groupSize = gl_WorkGroupSize.x;
 
-    uint global_m_start = tileID_M * 64;
-    uint base_global_k = tileID_K * 16;
+    uint global_m_start = tileID_M * TILE_M;
+    uint base_global_k = tileID_K * TILE_K;
 
-    // --- Step 1: Load from Global (C4) to Shared Memory (Coalesced Read) ---
-    // We need to load 16 columns (K) x 64 rows (M).
-    // The source is split into 4 blocks of K_out (each 4 columns wide).
-    // Each block is contiguous in memory for the 64 rows.
-    
-    // Loop over the 4 K_out blocks (chunks)
-    for (uint c = 0; c < 4; ++c) {
-        // Calculate base address for this K_out block
+    // --- Step 1: Load from Global (C4) to Shared Memory ---
+    // C4 格式每 4 个 K 连续存储。
+    // 我们需要加载 TILE_K 列。TILE_K 必须是 4 的倍数。
+    uint num_blocks_k = TILE_K / 4;
+
+    for (uint c = 0; c < num_blocks_k; ++c) {
+        // 计算当前 K_out 块的基地址
         uint k_out = (base_global_k >> 2) + c;
         // Src index = k_out * (M * 4) + global_m_start * 4
         uint src_base = k_out * (pc.M * 4) + (global_m_start * 4);
         
-        // Each chunk has 64 rows * 4 cols = 256 elements.
-        // We have 64 threads. Each thread loads 256 / 64 = 4 elements.
-        for (uint i = 0; i < 4; ++i) {
-            uint local_idx = i * 64 + tid; // 0..255
-            
-            // Map local_idx to (m, k_in) within the chunk
-            // The chunk data is arranged as: row0[0..3], row1[0..3], ...
-            uint m_in_tile = local_idx >> 2; // / 4
-            uint k_in = local_idx & 3;       // % 4
+        // 每个块包含 TILE_M 行 * 4 列
+        uint elements_in_chunk = TILE_M * 4;
+
+        // 使用所有线程并行加载
+        for (uint i = tid; i < elements_in_chunk; i += groupSize) {
+            // 将线性索引 i 映射到 (m, k_in)
+            // C4 块内布局：row0[0..3], row1[0..3]...
+            uint m_in_tile = i >> 2; // i / 4
+            uint k_in = i & 3;       // i % 4
             
             uint global_m = global_m_start + m_in_tile;
             uint current_k = base_global_k + c * 4 + k_in;
             
             float16_t val = float16_t(0.0);
             
-            // Boundary checks
             if (global_m < pc.M && current_k < pc.K) {
-                // Coalesced Read: threads read adjacent addresses
-                val = Src[src_base + local_idx];
+                val = Src[src_base + i];
             }
             
-            // Write to Shared Memory (Row-Major 64x16)
-            // SMEM Index = row * 16 + col
-            // col = c * 4 + k_in
-            uint smem_idx = m_in_tile * 16 + (c * 4) + k_in;
+            // 写入 Shared Memory (Row-Major TILE_M x TILE_K)
+            // SMEM Index = row * TILE_K + col
+            uint smem_idx = m_in_tile * TILE_K + (c * 4) + k_in;
             smem[smem_idx] = val;
         }
     }
 
     barrier();
 
-    // --- Step 2: Store from Shared Memory to Global (Coalesced Write) ---
-    // Dst is Block-Linear: The 64x16 tile is stored contiguously in memory.
-    // We just write smem linearly to Dst.
+    // --- Step 2: Store from Shared Memory to Global ---
+    // Dst 是 Block-Linear，整个 Tile 在内存中是连续的
     
-    uint dst_tile_offset = (tileID_M * (pc.padK / 16) + tileID_K) * 1024;
+    uint tiles_per_row = pc.padK / TILE_K;
+    // 计算当前 Tile 在 Dst 中的起始偏移（以元素为单位）
+    uint dst_tile_offset = (tileID_M * tiles_per_row + tileID_K) * (TILE_M * TILE_K);
     
-    // Total 1024 elements, 64 threads -> 16 iterations
-    for (uint i = 0; i < 16; ++i) {
-        uint idx = i * 64 + tid;
-        // Coalesced Write: threads write adjacent addresses
-        Dst[dst_tile_offset + idx] = smem[idx];
+    uint total_elements = TILE_M * TILE_K;
+    for (uint i = tid; i < total_elements; i += groupSize) {
+        Dst[dst_tile_offset + i] = smem[i];
     }
 }
