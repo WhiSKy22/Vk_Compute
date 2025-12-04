@@ -79,7 +79,7 @@ void main() {
             if (ACTIVATION == 1) { // ReLU
                 val = max(val, f16vec4(0.0));
             } else if (ACTIVATION == 2) { // ReLU6
-                val = min(max(val, f16vec4(0.0)), f16vec4(6.0));
+                val = clamp(val, f16vec4(0.0), f16vec4(6.0));
             }
 
             DstVec4[global_n_out * pc.M + global_m] = val;

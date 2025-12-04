@@ -180,7 +180,7 @@ int main() {
         std::memcpy(pc3Data.data(), &pc3, sizeof(PushConstsY));
 
         // Activation Mode: 0=None, 1=ReLU, 2=ReLU6
-        int activationMode = 0;
+        int activationMode = 2;
 
         // Restore dynamic local size calculation
         uint32_t subgroupSize = ctx.getSubgroupSize();
