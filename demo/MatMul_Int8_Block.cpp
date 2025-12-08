@@ -38,9 +38,9 @@ int main() {
         }
 
         // Dimensions (small for demo). OC=N, IC=K.
-        uint32_t M = 4000;      // batch rows
-        uint32_t K = 4000;     // input channels
-        uint32_t N = 4000;     // output channels
+        uint32_t M = 1024;      // batch rows
+        uint32_t K = 2560;     // input channels
+        uint32_t N = 151936;     // output channels
         uint32_t blockSize = 128; // per-block along K
         uint32_t blocksPerRow = (K + blockSize - 1) / blockSize;
 

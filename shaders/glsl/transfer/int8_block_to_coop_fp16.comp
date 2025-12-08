@@ -3,8 +3,10 @@
 #extension GL_EXT_shader_8bit_storage : require
 #extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
 #extension GL_EXT_shader_16bit_storage : require
+#extension GL_EXT_shader_explicit_arithmetic_types_int16 : require
 
 // Convert per-block int8 weights to FP16 cooperative layout tiles.
+// Optimized: Vectorized processing (f16vec4)
 layout(local_size_x_id = 0, local_size_y = 1, local_size_z = 1) in;
 
 // Keep tile sizes configurable for reuse.
@@ -15,13 +17,13 @@ layout(binding = 0) readonly buffer QBuffer {
     int8_t Q[];
 };
 layout(binding = 1) readonly buffer ScaleBuffer {
-    float16_t Scale[]; // [Fix] Changed from float to float16_t
+    float16_t Scale[]; 
 };
 layout(binding = 2) readonly buffer OffsetBuffer {
-    float16_t Offset[]; // [Fix] Changed from float to float16_t
+    float16_t Offset[]; 
 };
 layout(binding = 3) writeonly buffer DstBuffer {
-    float16_t Dst[];
+    f16vec4 Dst[]; // [Opt] Vectorized write
 };
 
 layout(push_constant) uniform PushConsts {
@@ -39,24 +41,54 @@ void main() {
     uint groupSize = gl_WorkGroupSize.x;
 
     uint tilesN = pc.padN / COOP_N;
-    uint dstTileOffset = (tileK * tilesN + tileN) * (COOP_K * COOP_N);
+    // Dst offset in vectors (4 elements per vector)
+    // Original offset in elements: (tileK * tilesN + tileN) * (COOP_K * COOP_N)
+    uint dstTileOffsetVec = (tileK * tilesN + tileN) * ((COOP_K * COOP_N) / 4);
 
-    uint total = COOP_K * COOP_N;
-    for (uint idx = tid; idx < total; idx += groupSize) {
-        uint kInTile = idx / COOP_N;
-        uint nInTile = idx - kInTile * COOP_N;
+    uint totalVec = (COOP_K * COOP_N) / 4;
+    
+    // [Opt] Precompute constant outside loop
+    uint blocksPerRow = (pc.K + pc.blockSize - 1) / pc.blockSize;
+
+    for (uint idx = tid; idx < totalVec; idx += groupSize) {
+        uint elemIdx = idx * 4;
+        // [Opt] Simplified mapping assuming COOP_N is multiple of 4
+        uint kInTile = elemIdx / COOP_N;
+        uint nInTile = elemIdx % COOP_N; 
+        
         uint gk = tileK * COOP_K + kInTile;
         uint gn = tileN * COOP_N + nInTile;
 
-        float deq = 0.0;
-        if (gk < pc.K && gn < pc.N) {
-            uint blocksPerRow = (pc.K + pc.blockSize - 1) / pc.blockSize; // ceil for tail block
-            uint blockIdx = gn * blocksPerRow + (gk / pc.blockSize);
-            float16_t scale = Scale[blockIdx];
-            float16_t zp = Offset[blockIdx];
-            int q = int(Q[gk * pc.N + gn]);
-            deq = (float16_t(q) - zp) * scale;
+        f16vec4 res = f16vec4(0.0hf);
+
+        // [Opt] Check K bounds once for the vector (since they share the same row)
+        if (gk < pc.K) {
+            uint rowBlockIdx = gk / pc.blockSize;
+            
+            // Unroll 4x manually to fill the vector
+            // Note: Scale/Offset access is strided by blocksPerRow, so we can't easily vectorize the load
+            
+            // Element 0
+            if (gn < pc.N) {
+                uint blockIdx = gn * blocksPerRow + rowBlockIdx;
+                res.x = (float16_t(Q[gk * pc.N + gn]) - Offset[blockIdx]) * Scale[blockIdx];
+            }
+            // Element 1
+            if (gn + 1 < pc.N) {
+                uint blockIdx = (gn + 1) * blocksPerRow + rowBlockIdx;
+                res.y = (float16_t(Q[gk * pc.N + gn + 1]) - Offset[blockIdx]) * Scale[blockIdx];
+            }
+            // Element 2
+            if (gn + 2 < pc.N) {
+                uint blockIdx = (gn + 2) * blocksPerRow + rowBlockIdx;
+                res.z = (float16_t(Q[gk * pc.N + gn + 2]) - Offset[blockIdx]) * Scale[blockIdx];
+            }
+            // Element 3
+            if (gn + 3 < pc.N) {
+                uint blockIdx = (gn + 3) * blocksPerRow + rowBlockIdx;
+                res.w = (float16_t(Q[gk * pc.N + gn + 3]) - Offset[blockIdx]) * Scale[blockIdx];
+            }
         }
-        Dst[dstTileOffset + idx] = float16_t(deq);
+        Dst[dstTileOffsetVec + idx] = res;
     }
 }
