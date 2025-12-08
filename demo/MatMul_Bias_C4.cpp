@@ -77,9 +77,9 @@ int main() {
         }
 
         // 1. Define Dimensions
-        uint32_t M = 4000;
-        uint32_t N = 4000;
-        uint32_t K = 4000;
+        uint32_t M = 1;
+        uint32_t N = 10;
+        uint32_t K = 8;
 
         std::cout << "MatMul Bias Demo: M=" << M << ", N=" << N << ", K=" << K << std::endl;
 

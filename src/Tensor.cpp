@@ -22,6 +22,8 @@ uint32_t findMemoryType(VkPhysicalDevice physicalDevice,
 
 size_t scalarSizeForHost(TensorScalarType type) {
     switch (type) {
+    case TensorScalarType::Int8:
+        return 1;
     case TensorScalarType::Int32:
     case TensorScalarType::Float32:
         return 4;
@@ -31,6 +33,9 @@ size_t scalarSizeForHost(TensorScalarType type) {
 }
 
 size_t scalarSizeForStorage(TensorScalarType type, Precision precision) {
+    if (type == TensorScalarType::Int8) {
+        return 1;
+    }
     if (type == TensorScalarType::Float32 && precision == Precision::FP16) {
         return 2;
     }

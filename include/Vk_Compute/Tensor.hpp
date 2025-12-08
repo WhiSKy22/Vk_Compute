@@ -8,7 +8,7 @@
 
 namespace vkcompute {
 enum class TensorUsage { Input, Output, Inter, Static };
-enum class TensorScalarType { Int32, Float32 };
+enum class TensorScalarType { Int8, Int32, Float32 };
 
 struct TensorSpec {
     std::string name;

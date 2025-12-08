@@ -1,0 +1,45 @@
+#version 450
+#extension GL_EXT_shader_explicit_arithmetic_types_int8 : require
+#extension GL_EXT_shader_8bit_storage : require
+#extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
+#extension GL_EXT_shader_16bit_storage : require
+
+layout(local_size_x = 256, local_size_y = 1, local_size_z = 1) in;
+
+layout(binding = 0) readonly buffer QBuffer {
+    int8_t Q[];
+};
+layout(binding = 1) readonly buffer ScaleBuffer {
+    float16_t Scale[];
+};
+layout(binding = 2) readonly buffer OffsetBuffer {
+    float16_t Offset[];
+};
+layout(binding = 3) writeonly buffer DstBuffer {
+    float16_t Dst[];
+};
+
+layout(push_constant) uniform PushConsts {
+    uint K;
+    uint N;
+    uint blockSize;
+} pc;
+
+void main() {
+    uint idx = gl_GlobalInvocationID.x;
+    if (idx >= pc.K * pc.N) return;
+
+    // Row-major layout: idx = k * N + n
+    uint k = idx / pc.N;
+    uint n = idx % pc.N;
+
+    uint blocksPerRow = (pc.K + pc.blockSize - 1) / pc.blockSize;
+    uint blockIdx = n * blocksPerRow + (k / pc.blockSize);
+
+    float16_t scale = Scale[blockIdx];
+    float16_t zp = Offset[blockIdx];
+    int q = int(Q[idx]);
+
+    float16_t deq = (float16_t(q) - zp) * scale;
+    Dst[idx] = deq;
+}

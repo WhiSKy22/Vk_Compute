@@ -1,0 +1,62 @@
+#version 450
+#extension GL_EXT_shader_explicit_arithmetic_types_int8 : require
+#extension GL_EXT_shader_8bit_storage : require
+#extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
+#extension GL_EXT_shader_16bit_storage : require
+
+// Convert per-block int8 weights to FP16 cooperative layout tiles.
+layout(local_size_x_id = 0, local_size_y = 1, local_size_z = 1) in;
+
+// Keep tile sizes configurable for reuse.
+layout(constant_id = 3) const uint COOP_K = 16;
+layout(constant_id = 4) const uint COOP_N = 64;
+
+layout(binding = 0) readonly buffer QBuffer {
+    int8_t Q[];
+};
+layout(binding = 1) readonly buffer ScaleBuffer {
+    float16_t Scale[]; // [Fix] Changed from float to float16_t
+};
+layout(binding = 2) readonly buffer OffsetBuffer {
+    float16_t Offset[]; // [Fix] Changed from float to float16_t
+};
+layout(binding = 3) writeonly buffer DstBuffer {
+    float16_t Dst[];
+};
+
+layout(push_constant) uniform PushConsts {
+    uint K;       // Original K
+    uint N;       // Original N
+    uint padK;    // Padded K (multiple of COOP_K)
+    uint padN;    // Padded N (multiple of COOP_N)
+    uint blockSize; // Block size along K for per-block quant
+} pc;
+
+void main() {
+    uint tileN = gl_WorkGroupID.x; // columns
+    uint tileK = gl_WorkGroupID.y; // rows in K dimension
+    uint tid = gl_LocalInvocationID.x;
+    uint groupSize = gl_WorkGroupSize.x;
+
+    uint tilesN = pc.padN / COOP_N;
+    uint dstTileOffset = (tileK * tilesN + tileN) * (COOP_K * COOP_N);
+
+    uint total = COOP_K * COOP_N;
+    for (uint idx = tid; idx < total; idx += groupSize) {
+        uint kInTile = idx / COOP_N;
+        uint nInTile = idx - kInTile * COOP_N;
+        uint gk = tileK * COOP_K + kInTile;
+        uint gn = tileN * COOP_N + nInTile;
+
+        float deq = 0.0;
+        if (gk < pc.K && gn < pc.N) {
+            uint blocksPerRow = (pc.K + pc.blockSize - 1) / pc.blockSize; // ceil for tail block
+            uint blockIdx = gn * blocksPerRow + (gk / pc.blockSize);
+            float16_t scale = Scale[blockIdx];
+            float16_t zp = Offset[blockIdx];
+            int q = int(Q[gk * pc.N + gn]);
+            deq = (float16_t(q) - zp) * scale;
+        }
+        Dst[dstTileOffset + idx] = float16_t(deq);
+    }
+}
