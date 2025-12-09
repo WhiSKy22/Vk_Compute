@@ -41,7 +41,7 @@ int main() {
         // Dimensions (small for demo). OC=N, IC=K.
         uint32_t M = 1024;      // batch rows
         uint32_t K = 2560;     // input channels
-        uint32_t N = 4096;     // output channels
+        uint32_t N = 151936;     // output channels
         uint32_t blockSize = 128; // per-block along K
         uint32_t blocksPerRow = (K + blockSize - 1) / blockSize;
 
@@ -51,9 +51,16 @@ int main() {
 
         std::cout << "MatMul Int8 Block Demo: M=" << M << " N=" << N << " K=" << K << std::endl;
 
+        bool useInt4 = true;
+        if (useInt4) std::cout << "Mode: Int4" << std::endl;
+        else std::cout << "Mode: Int8" << std::endl;
+
         // Host data
         std::vector<float> hostA(M * K);
-        std::vector<int8_t> hostB_q(K * N);
+        std::vector<int8_t> hostB_q;
+        if (useInt4) hostB_q.resize(K * N / 2);
+        else hostB_q.resize(K * N);
+
         std::vector<float> hostScale(N * blocksPerRow);
         std::vector<float> hostZp(N * blocksPerRow);
         std::vector<float> hostBias(padN, 0.1f);
@@ -65,8 +72,20 @@ int main() {
         for (auto& v : hostA) v = dis(gen);
         for (uint32_t n = 0; n < N; ++n) {
             for (uint32_t k = 0; k < K; ++k) {
-                float r = dis(gen) * 2.5f;
-                hostB_q[k * N + n] = static_cast<int8_t>(std::round(r));
+                if (useInt4) {
+                    // Generate 4-bit value (0..15)
+                    int8_t v4 = static_cast<int8_t>(std::abs(dis(gen)) * 15.0f) % 16;
+                    size_t idx = k * N + n;
+                    size_t byteIdx = idx / 2;
+                    if (idx % 2 == 0) {
+                        hostB_q[byteIdx] = (v4 << 4);
+                    } else {
+                        hostB_q[byteIdx] |= (v4 & 0xF);
+                    }
+                } else {
+                    float r = dis(gen) * 2.5f;
+                    hostB_q[k * N + n] = static_cast<int8_t>(std::round(r));
+                }
             }
         }
         for (uint32_t n = 0; n < N; ++n) {
@@ -93,7 +112,7 @@ int main() {
 
         // Tensor specs
         TensorSpec specA{"A", TensorScalarType::Float32, {M, K}, TensorUsage::Input};
-        TensorSpec specBq{"Bq", TensorScalarType::Int8, {K, N}, TensorUsage::Input};
+        TensorSpec specBq{"Bq", TensorScalarType::Int8, {K, useInt4 ? N / 2 : N}, TensorUsage::Input};
         TensorSpec specScale{"Scale", TensorScalarType::Float32, {N * blocksPerRow}, TensorUsage::Input};
         TensorSpec specZp{"Zp", TensorScalarType::Float32, {N * blocksPerRow}, TensorUsage::Input};
         // New specs for optimized layout
@@ -174,7 +193,7 @@ int main() {
         std::vector<uint8_t> pcBdata(sizeof(pcB));
         std::memcpy(pcBdata.data(), &pcB, sizeof(pcB));
         ComputeOpSpec opB{
-            "int8_block_to_coop", "shaders/spv", "int8_block_to_coop",
+            "int8_block_to_coop", "shaders/spv", useInt4 ? "int4_block_to_coop" : "int8_block_to_coop",
             {tBq, tScaleOpt, tZpOpt}, {tBcoop}, // Use tScaleOpt and tZpOpt
             {padN / 64, padK / 16, 1}, pcBdata,
             {256, 1, 1}
@@ -240,11 +259,12 @@ int main() {
         }
 
         if (op1TimeMs > 0.0) {
-            // Inputs: Bq (1 byte), Scale (2 bytes), Zp (2 bytes)
+            // Inputs: Bq (1 byte or 0.5 byte), Scale (2 bytes), Zp (2 bytes)
             // Output: Bcoop (2 bytes)
             // Note: Scale and Zp are loaded as Float32 but stored as FP16 in runtime if precision is FP16.
             // tBq is Int8 (1 byte).
-            size_t bytesRead = (size_t)K * N * 1 + (size_t)N * blocksPerRow * 2 + (size_t)N * blocksPerRow * 2;
+            size_t bqSize = useInt4 ? ((size_t)K * N / 2) : ((size_t)K * N);
+            size_t bytesRead = bqSize + (size_t)N * blocksPerRow * 2 + (size_t)N * blocksPerRow * 2;
             size_t bytesWrite = (size_t)padK * padN * 2;
             size_t totalBytes = bytesRead + bytesWrite;
             double bwGBs = (double)totalBytes / (1024.0 * 1024.0 * 1024.0) / (op1TimeMs / 1000.0);
@@ -299,7 +319,7 @@ int main() {
         std::memcpy(pcDequantData.data(), &pcDequant, sizeof(pcDequant));
         
         ComputeOpSpec opDequantSpec {
-            "dequant_ref", "shaders/spv", "int8_block_to_linear",
+            "dequant_ref", "shaders/spv", useInt4 ? "int4_block_to_linear" : "int8_block_to_linear",
             {tBq, tScale, tZp}, {tB_ref},
             {(K * N + 255) / 256, 1, 1},
             pcDequantData,

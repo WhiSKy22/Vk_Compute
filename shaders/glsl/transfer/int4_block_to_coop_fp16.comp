@@ -1,0 +1,134 @@
+#version 450
+#extension GL_EXT_shader_explicit_arithmetic_types_int8 : require
+#extension GL_EXT_shader_8bit_storage : require
+#extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
+#extension GL_EXT_shader_16bit_storage : require
+#extension GL_EXT_shader_explicit_arithmetic_types_int16 : require
+
+// Convert per-block int4 weights to FP16 cooperative layout tiles.
+// Optimized: Vectorized processing (f16vec4)
+layout(local_size_x_id = 0, local_size_y = 1, local_size_z = 1) in;
+
+// Keep tile sizes configurable for reuse.
+layout(constant_id = 3) const uint COOP_K = 16;
+layout(constant_id = 4) const uint COOP_N = 64;
+
+// 把这里改为一个16位的数据类型吧，这样shader中就不用“浪费”读了（现在的写法是读8个，但只取四个）
+layout(binding = 0) readonly buffer QBuffer {
+    uint16_t Q[]; // Packed Int4. Each uint16_t contains 4 weights.
+};
+layout(binding = 1) readonly buffer ScaleBuffer {
+    float16_t Scale[]; 
+};
+layout(binding = 2) readonly buffer OffsetBuffer {
+    float16_t Offset[]; 
+};
+layout(binding = 3) writeonly buffer DstBuffer {
+    f16vec4 Dst[]; // [Opt] Vectorized write
+};
+
+layout(push_constant) uniform PushConsts {
+    uint K;       // Original K
+    uint N;       // Original N
+    uint padK;    // Padded K (multiple of COOP_K)
+    uint padN;    // Padded N (multiple of COOP_N)
+    uint blockSize; // Block size along K for per-block quant
+} pc;
+
+void main() {
+    uint tileN = gl_WorkGroupID.x; // columns
+    uint tileK = gl_WorkGroupID.y; // rows in K dimension
+    uint tid = gl_LocalInvocationID.x;
+    uint groupSize = gl_WorkGroupSize.x;
+
+    uint tilesN = pc.padN / COOP_N;
+    // Dst offset in vectors (4 elements per vector)
+    uint dstTileOffsetVec = (tileK * tilesN + tileN) * ((COOP_K * COOP_N) / 4);
+
+    uint totalVec = (COOP_K * COOP_N) / 4;
+    
+    // [Opt] Precompute constant outside loop
+    uint blocksPerRow = (pc.K + pc.blockSize - 1) / pc.blockSize;
+
+    for (uint idx = tid; idx < totalVec; idx += groupSize) {
+        uint elemIdx = idx * 4;
+        // [Opt] Simplified mapping assuming COOP_N is multiple of 4
+        uint kInTile = elemIdx / COOP_N;
+        uint nInTile = elemIdx % COOP_N; 
+        
+        uint gk = tileK * COOP_K + kInTile;
+        uint gn = tileN * COOP_N + nInTile;
+
+        f16vec4 res = f16vec4(0.0hf);
+
+        // [Opt] Check K bounds once for the vector (since they share the same row)
+        if (gk < pc.K) {
+            uint rowBlockIdx = gk / pc.blockSize;
+            
+            // Load 4 weights.
+            // In Int4, 4 weights are packed into 1 uint16_t (16 bits).
+            // We need weights at linear indices: base, base+1, base+2, base+3
+            // where base = gk * pc.N + gn.
+            // Since gn is aligned to 4 (vectorized), base is aligned to 4.
+            
+            uint linearIdx = gk * pc.N + gn;
+            uint shortIdx = linearIdx / 4;
+            uint16_t packedQ = Q[shortIdx];
+            uint packedQ_u32 = uint(packedQ);
+            
+            // Extract 4 weights based on alignment
+            // User spec: 
+            //   Byte: High Nibble (>>4) is first, Low Nibble (&0xF) is second.
+            //   Little Endian Uint: Byte 0 (bits 0-7), Byte 1 (bits 8-15)...
+            //   So:
+            //     w0: Byte0 >> 4 -> (uint >> 4) & 0xF
+            //     w1: Byte0 & 0xF -> (uint >> 0) & 0xF
+            //     w2: Byte1 >> 4 -> (uint >> 12) & 0xF
+            //     w3: Byte1 & 0xF -> (uint >> 8) & 0xF
+            
+            uvec4 rawVals;
+            rawVals.x = (packedQ_u32 >> 4) & 0xF;
+            rawVals.y = (packedQ_u32 >> 0) & 0xF;
+            rawVals.z = (packedQ_u32 >> 12) & 0xF;
+            rawVals.w = (packedQ_u32 >> 8) & 0xF;
+            
+            // Convert to float16 and subtract 8
+            f16vec4 vals = f16vec4(rawVals) - f16vec4(8.0hf);
+            
+            // Apply Scale and Offset
+            // Scale/Offset layout: [blocksPerRow, N] -> index = rowBlockIdx * pc.N + gn
+            // Note: Scale/Offset are per-channel (N), but here we have block quantization along K.
+            // The demo code says: "Transpose Scale and Zp for optimized shader access pattern [blocksPerRow, N]"
+            // So for a given (gk, gn), the scale index is rowBlockIdx * pc.N + gn.
+            // Since we process 4 elements along N, we need 4 scales/offsets.
+            
+            uint paramIdx = rowBlockIdx * pc.N + gn;
+            
+            // Load 4 scales/offsets. 
+            // Assuming Scale/Offset buffers are float16_t arrays.
+            // We can cast them to f16vec4 pointers or load individually.
+            // Since we are in a compute shader, we can try to load as vector if alignment allows.
+            // pc.N is aligned to 64, so paramIdx is aligned to 4.
+            
+            // Manual load for safety or cast. Let's try manual load to be safe or use vector load if defined.
+            // The buffer is defined as float16_t Scale[].
+            // We can re-declare buffer as f16vec4 or just load 4.
+            // Let's assume we can access them as vectors by casting index.
+            
+            // Actually, let's just read 4 values.
+            f16vec4 s, o;
+            s.x = Scale[paramIdx + 0];
+            s.y = Scale[paramIdx + 1];
+            s.z = Scale[paramIdx + 2];
+            s.w = Scale[paramIdx + 3];
+            
+            o.x = Offset[paramIdx + 0];
+            o.y = Offset[paramIdx + 1];
+            o.z = Offset[paramIdx + 2];
+            o.w = Offset[paramIdx + 3];
+            
+            res = vals * s + o;
+        }
+        Dst[dstTileOffsetVec + idx] = res;
+    }
+}
