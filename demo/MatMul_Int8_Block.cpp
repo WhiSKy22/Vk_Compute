@@ -76,6 +76,16 @@ int main() {
             }
         }
 
+        // Transpose Scale and Zp for optimized shader access pattern [blocksPerRow, N]
+        std::vector<float> hostScale_opt(N * blocksPerRow);
+        std::vector<float> hostZp_opt(N * blocksPerRow);
+        for (uint32_t n = 0; n < N; ++n) {
+            for (uint32_t blk = 0; blk < blocksPerRow; ++blk) {
+                hostScale_opt[blk * N + n] = hostScale[n * blocksPerRow + blk];
+                hostZp_opt[blk * N + n] = hostZp[n * blocksPerRow + blk];
+            }
+        }
+
         // Runtime setup
         Runtime runtime(ctx);
         runtime.setPrecision(Precision::FP16);
@@ -86,6 +96,10 @@ int main() {
         TensorSpec specBq{"Bq", TensorScalarType::Int8, {K, N}, TensorUsage::Input};
         TensorSpec specScale{"Scale", TensorScalarType::Float32, {N * blocksPerRow}, TensorUsage::Input};
         TensorSpec specZp{"Zp", TensorScalarType::Float32, {N * blocksPerRow}, TensorUsage::Input};
+        // New specs for optimized layout
+        TensorSpec specScaleOpt{"ScaleOpt", TensorScalarType::Float32, {N * blocksPerRow}, TensorUsage::Input};
+        TensorSpec specZpOpt{"ZpOpt", TensorScalarType::Float32, {N * blocksPerRow}, TensorUsage::Input};
+
         TensorSpec specBcoop{"B_coop", TensorScalarType::Float32, {padK, padN}, TensorUsage::Inter};
         TensorSpec specAcoop{"A_coop", TensorScalarType::Float32, {padM, padK}, TensorUsage::Inter};
         TensorSpec specBias{"Bias", TensorScalarType::Float32, {padN}, TensorUsage::Input};
@@ -97,6 +111,10 @@ int main() {
         Tensor* tBq = runtime.createTensor(specBq);
         Tensor* tScale = runtime.createTensor(specScale);
         Tensor* tZp = runtime.createTensor(specZp);
+        // Create optimized tensors
+        Tensor* tScaleOpt = runtime.createTensor(specScaleOpt);
+        Tensor* tZpOpt = runtime.createTensor(specZpOpt);
+
         Tensor* tBcoop = runtime.createTensor(specBcoop);
         Tensor* tAcoop = runtime.createTensor(specAcoop);
         Tensor* tBias = runtime.createTensor(specBias);
@@ -107,6 +125,9 @@ int main() {
         runtime.loadInput(*tBq, hostB_q.data(), hostB_q.size());
         runtime.loadInput(*tScale, hostScale.data(), hostScale.size() * sizeof(float));
         runtime.loadInput(*tZp, hostZp.data(), hostZp.size() * sizeof(float));
+        // Load optimized data
+        runtime.loadInput(*tScaleOpt, hostScale_opt.data(), hostScale_opt.size() * sizeof(float));
+        runtime.loadInput(*tZpOpt, hostZp_opt.data(), hostZp_opt.size() * sizeof(float));
         runtime.loadInput(*tBias, hostBias.data(), hostBias.size() * sizeof(float));
 
         // Op0: A float -> coop pack reuse existing c4_to_coop
@@ -154,7 +175,7 @@ int main() {
         std::memcpy(pcBdata.data(), &pcB, sizeof(pcB));
         ComputeOpSpec opB{
             "int8_block_to_coop", "shaders/spv", "int8_block_to_coop",
-            {tBq, tScale, tZp}, {tBcoop},
+            {tBq, tScaleOpt, tZpOpt}, {tBcoop}, // Use tScaleOpt and tZpOpt
             {padN / 64, padK / 16, 1}, pcBdata,
             {256, 1, 1}
         };

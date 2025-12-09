@@ -71,7 +71,9 @@ void main() {
             int packedQ_int = int(packedQ); // Cast to int for sign-extension in bitfieldExtract
 
             // Precompute base block index
-            uint baseBlockIdx = gn * blocksPerRow + rowBlockIdx;
+            // Old layout: [N, blocksPerRow] -> index = gn * blocksPerRow + rowBlockIdx
+            // New layout: [blocksPerRow, N] -> index = rowBlockIdx * pc.N + gn
+            uint baseBlockIdx = rowBlockIdx * pc.N + gn;
 
             // Element 0
             if (gn < pc.N) {
@@ -80,19 +82,19 @@ void main() {
             }
             // Element 1
             if (gn + 1 < pc.N) {
-                uint blockIdx = baseBlockIdx + blocksPerRow;
+                uint blockIdx = baseBlockIdx + 1;
                 float16_t qVal = float16_t(bitfieldExtract(packedQ_int, 8, 8));
                 res.y = (qVal - Offset[blockIdx]) * Scale[blockIdx];
             }
             // Element 2
             if (gn + 2 < pc.N) {
-                uint blockIdx = baseBlockIdx + 2 * blocksPerRow;
+                uint blockIdx = baseBlockIdx + 2;
                 float16_t qVal = float16_t(bitfieldExtract(packedQ_int, 16, 8));
                 res.z = (qVal - Offset[blockIdx]) * Scale[blockIdx];
             }
             // Element 3
             if (gn + 3 < pc.N) {
-                uint blockIdx = baseBlockIdx + 3 * blocksPerRow;
+                uint blockIdx = baseBlockIdx + 3;
                 float16_t qVal = float16_t(bitfieldExtract(packedQ_int, 24, 8));
                 res.w = (qVal - Offset[blockIdx]) * Scale[blockIdx];
             }
