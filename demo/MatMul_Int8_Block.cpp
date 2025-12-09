@@ -41,7 +41,7 @@ int main() {
         // Dimensions (small for demo). OC=N, IC=K.
         uint32_t M = 1024;      // batch rows
         uint32_t K = 2560;     // input channels
-        uint32_t N = 151936;     // output channels
+        uint32_t N = 4096;     // output channels
         uint32_t blockSize = 128; // per-block along K
         uint32_t blocksPerRow = (K + blockSize - 1) / blockSize;
 
@@ -228,6 +228,34 @@ int main() {
             size_t totalBytes = bytesRead + bytesWrite;
             double bwGBs = (double)totalBytes / (1024.0 * 1024.0 * 1024.0) / (op1TimeMs / 1000.0);
             std::cout << "int8_block_to_coop Bandwidth: " << bwGBs << " GB/s (" << op1TimeMs << " ms)" << std::endl;
+        }
+
+        // Calculate bandwidth for c4_to_coop and coop_to_c4
+        double op0TimeMs = 0.0;
+        double op3TimeMs = 0.0;
+        for (const auto& s : stats) {
+            if (s.name == "c4_to_coop") op0TimeMs = s.durationMs;
+            if (s.name == "coop_to_c4_relu") op3TimeMs = s.durationMs;
+        }
+
+        if (op0TimeMs > 0.0) {
+            // Input: A_C4 (M * alignTo(K, 4))
+            // Output: A_coop (padM * padK)
+            size_t K_c4 = alignTo(K, 4);
+            size_t bytesRead = (size_t)M * K_c4 * 2; // FP16
+            size_t bytesWrite = (size_t)padM * padK * 2; // FP16
+            double bwGBs = (double)(bytesRead + bytesWrite) / (1024.0 * 1024.0 * 1024.0) / (op0TimeMs / 1000.0);
+            std::cout << "c4_to_coop Bandwidth: " << bwGBs << " GB/s (" << op0TimeMs << " ms)" << std::endl;
+        }
+
+        if (op3TimeMs > 0.0) {
+            // Input: C_coop (padM * padN)
+            // Output: C4 (M * alignTo(N, 4))
+            size_t N_c4 = alignTo(N, 4);
+            size_t bytesRead = (size_t)padM * padN * 2; // FP16
+            size_t bytesWrite = (size_t)M * N_c4 * 2; // FP16
+            double bwGBs = (double)(bytesRead + bytesWrite) / (1024.0 * 1024.0 * 1024.0) / (op3TimeMs / 1000.0);
+            std::cout << "coop_to_c4 Bandwidth: " << bwGBs << " GB/s (" << op3TimeMs << " ms)" << std::endl;
         }
 
         std::vector<float> outPacked(tC4->elementCount());
