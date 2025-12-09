@@ -15,7 +15,7 @@ layout(constant_id = 4) const uint COOP_N = 64;
 
 // 把这里改为一个16位的数据类型吧，这样shader中就不用“浪费”读了（现在的写法是读8个，但只取四个）
 layout(binding = 0) readonly buffer QBuffer {
-    uint16_t Q[]; // Packed Int4. Each uint16_t contains 4 weights.
+    uint8_t Q[]; // Packed Int4. Each uint8_t contains 2 weights.
 };
 layout(binding = 1) readonly buffer ScaleBuffer {
     float16_t Scale[]; 
@@ -70,85 +70,49 @@ void main() {
             // We need to read 16 bits starting at bit offset (linearIdx % 4) * 4.
             
             uint linearIdx = gk * pc.N + gn;
+            uint baseBlockIdx = rowBlockIdx * pc.N + gn;
             
-            // If we are completely out of bounds (padding region), write 0
-            if (gn >= pc.N) {
-                res = f16vec4(0.0hf);
-            } else {
-                uint wordIdx = linearIdx / 4;
-                uint bitOffset = (linearIdx % 4) * 4;
-                
-                // Read two consecutive uint16_t to handle straddling
-                // Q is uint16_t array.
-                uint16_t w0 = Q[wordIdx];
-                uint16_t w1 = uint16_t(0);
-                
-                // Only read next word if we need it and it's within bounds
-                // We need it if bitOffset > 0.
-                // Check bounds: wordIdx + 1 < total size?
-                // Total size in uint16 is (K*N + 3)/4.
-                // But simpler: if linearIdx + 4 goes into next word, we need w1.
-                // Actually, we always need 16 bits.
-                // If bitOffset=0, we need bits 0-15 of w0.
-                // If bitOffset=4, we need bits 4-15 of w0 and bits 0-3 of w1.
-                
-                if (bitOffset > 0) {
-                     // Check if wordIdx+1 is valid. 
-                     // Since Q is packed K*N, and we are reading valid (gk, gn),
-                     // linearIdx is valid. linearIdx+3 might be valid.
-                     // If linearIdx+3 is in next word, we need w1.
-                     // However, if we are at the very end of the buffer, w1 might be OOB.
-                     // But we only care about valid weights.
-                     // If gn < pc.N, then linearIdx is valid.
-                     // If linearIdx is the last element, we only need 4 bits.
-                     // But we are extracting 4 weights (16 bits).
-                     // Some of these weights might be "padding" (gn+1, gn+2...) which are >= pc.N.
-                     // We don't care about their values, but we must not crash reading w1.
-                     // Safe bet: only read w1 if wordIdx + 1 is within buffer.
-                     // Buffer size in uint16 is (pc.K * pc.N + 3) / 4.
-                     uint totalWords = (pc.K * pc.N + 3) / 4;
-                     if (wordIdx + 1 < totalWords) {
-                         w1 = Q[wordIdx + 1];
-                     }
-                }
-                
-                uint combined = uint(w0) | (uint(w1) << 16);
-                uint target = (combined >> bitOffset) & 0xFFFF;
-                
-                uvec4 rawVals;
-                rawVals.x = (target >> 4) & 0xF;
-                rawVals.y = (target >> 0) & 0xF;
-                rawVals.z = (target >> 12) & 0xF;
-                rawVals.w = (target >> 8) & 0xF;
-                
-                // Convert to float16 and subtract 8
-                f16vec4 vals = f16vec4(rawVals) - f16vec4(8.0hf);
-                
-                // Apply Scale and Offset
-                uint paramIdx = rowBlockIdx * pc.N + gn;
-                
-                f16vec4 s, o;
-                // Safe load for Scale/Offset
-                // We need to handle boundary where gn < N but gn+1 >= N
-                // Scale buffer size is N * blocksPerRow.
-                // We can clamp index or just read (buffer usually has some padding or we accept garbage for invalid lanes)
-                // Since we are in a valid block, paramIdx is valid.
-                // paramIdx+3 might be OOB if gn is near N.
-                // But Scale is usually padded or we can just clamp.
-                // Let's just read. If OOB, it might be issue.
-                // But for now assume Scale buffer is large enough or padded.
-                
-                s.x = Scale[paramIdx + 0];
-                s.y = Scale[paramIdx + 1];
-                s.z = Scale[paramIdx + 2];
-                s.w = Scale[paramIdx + 3];
-                
-                o.x = Offset[paramIdx + 0];
-                o.y = Offset[paramIdx + 1];
-                o.z = Offset[paramIdx + 2];
-                o.w = Offset[paramIdx + 3];
-                
-                res = vals * s + o;
+            // Element 0
+            if (gn < pc.N) {
+                uint byteIdx = linearIdx >> 1;
+                // Even index -> High nibble (shift 4), Odd index -> Low nibble (shift 0)
+                uint nibbleShift = (linearIdx & 1) == 0 ? 4 : 0;
+                uint raw = (uint(Q[byteIdx]) >> nibbleShift) & 0xF;
+                float16_t val = float16_t(raw) - 8.0hf;
+                res.x = val * Scale[baseBlockIdx] + Offset[baseBlockIdx];
+            }
+
+            // Element 1
+            if (gn + 1 < pc.N) {
+                uint lIdx = linearIdx + 1;
+                uint bIdx = baseBlockIdx + 1;
+                uint byteIdx = lIdx >> 1;
+                uint nibbleShift = (lIdx & 1) == 0 ? 4 : 0;
+                uint raw = (uint(Q[byteIdx]) >> nibbleShift) & 0xF;
+                float16_t val = float16_t(raw) - 8.0hf;
+                res.y = val * Scale[bIdx] + Offset[bIdx];
+            }
+
+            // Element 2
+            if (gn + 2 < pc.N) {
+                uint lIdx = linearIdx + 2;
+                uint bIdx = baseBlockIdx + 2;
+                uint byteIdx = lIdx >> 1;
+                uint nibbleShift = (lIdx & 1) == 0 ? 4 : 0;
+                uint raw = (uint(Q[byteIdx]) >> nibbleShift) & 0xF;
+                float16_t val = float16_t(raw) - 8.0hf;
+                res.z = val * Scale[bIdx] + Offset[bIdx];
+            }
+
+            // Element 3
+            if (gn + 3 < pc.N) {
+                uint lIdx = linearIdx + 3;
+                uint bIdx = baseBlockIdx + 3;
+                uint byteIdx = lIdx >> 1;
+                uint nibbleShift = (lIdx & 1) == 0 ? 4 : 0;
+                uint raw = (uint(Q[byteIdx]) >> nibbleShift) & 0xF;
+                float16_t val = float16_t(raw) - 8.0hf;
+                res.w = val * Scale[bIdx] + Offset[bIdx];
             }
         }
         Dst[dstTileOffsetVec + idx] = res;

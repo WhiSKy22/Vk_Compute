@@ -14,7 +14,7 @@ layout(constant_id = 3) const uint COOP_K = 16;
 layout(constant_id = 4) const uint COOP_N = 64;
 
 layout(binding = 0) readonly buffer QBuffer {
-    uint Q[]; // [Opt] Changed to uint for vectorized load (4x int8)
+    int8_t Q[];
 };
 layout(binding = 1) readonly buffer ScaleBuffer {
     float16_t Scale[]; 
@@ -65,73 +65,34 @@ void main() {
         if (gk < pc.K) {
             uint rowBlockIdx = gk / pc.blockSize;
             
-            // Load 4 weights with unaligned read support.
-            // Since N might not be a multiple of 4, the row might not be aligned to uint (4 bytes).
-            // We need to read 32 bits starting at byte offset (linearIdx % 4) * 8.
-            
+            // Direct load of 4 int8_t values
             uint linearIdx = gk * pc.N + gn;
             
-            // If we are completely out of bounds (padding region), write 0
-            if (gn >= pc.N) {
-                res = f16vec4(0.0hf);
-            } else {
-                uint wordIdx = linearIdx / 4;
-                uint byteOffset = (linearIdx % 4) * 8;
-                
-                // Read two consecutive uint to handle straddling
-                // Q is uint array.
-                uint w0 = Q[wordIdx];
-                uint w1 = uint(0);
-                
-                // Only read next word if we need it and it's within bounds
-                if (byteOffset > 0) {
-                     // Check if wordIdx+1 is valid. 
-                     // Buffer size in uint is (pc.K * pc.N + 3) / 4.
-                     uint totalWords = (pc.K * pc.N + 3) / 4;
-                     if (wordIdx + 1 < totalWords) {
-                         w1 = Q[wordIdx + 1];
-                     }
-                }
-                
-                uint target;
-                if (byteOffset == 0) {
-                    target = w0;
-                } else if (byteOffset == 8) {
-                    target = (w0 >> 8) | (w1 << 24);
-                } else if (byteOffset == 16) {
-                    target = (w0 >> 16) | (w1 << 16);
-                } else { // byteOffset == 24
-                    target = (w0 >> 24) | (w1 << 8);
-                }
-                
-                int packedQ_int = int(target);
-                
-                // Precompute base block index
-                uint baseBlockIdx = rowBlockIdx * pc.N + gn;
-                
-                // Element 0
-                if (gn < pc.N) {
-                    float16_t qVal = float16_t(bitfieldExtract(packedQ_int, 0, 8));
-                    res.x = (qVal + Offset[baseBlockIdx]) * Scale[baseBlockIdx];
-                }
-                // Element 1
-                if (gn + 1 < pc.N) {
-                    uint blockIdx = baseBlockIdx + 1;
-                    float16_t qVal = float16_t(bitfieldExtract(packedQ_int, 8, 8));
-                    res.y = (qVal + Offset[blockIdx]) * Scale[blockIdx];
-                }
-                // Element 2
-                if (gn + 2 < pc.N) {
-                    uint blockIdx = baseBlockIdx + 2;
-                    float16_t qVal = float16_t(bitfieldExtract(packedQ_int, 16, 8));
-                    res.z = (qVal + Offset[blockIdx]) * Scale[blockIdx];
-                }
-                // Element 3
-                if (gn + 3 < pc.N) {
-                    uint blockIdx = baseBlockIdx + 3;
-                    float16_t qVal = float16_t(bitfieldExtract(packedQ_int, 24, 8));
-                    res.w = (qVal + Offset[blockIdx]) * Scale[blockIdx];
-                }
+            // Precompute base block index
+            uint baseBlockIdx = rowBlockIdx * pc.N + gn;
+
+            // Element 0
+            if (gn < pc.N) {
+                float16_t qVal = float16_t(Q[linearIdx]);
+                res.x = (qVal + Offset[baseBlockIdx]) * Scale[baseBlockIdx];
+            }
+            // Element 1
+            if (gn + 1 < pc.N) {
+                uint blockIdx = baseBlockIdx + 1;
+                float16_t qVal = float16_t(Q[linearIdx + 1]);
+                res.y = (qVal + Offset[blockIdx]) * Scale[blockIdx];
+            }
+            // Element 2
+            if (gn + 2 < pc.N) {
+                uint blockIdx = baseBlockIdx + 2;
+                float16_t qVal = float16_t(Q[linearIdx + 2]);
+                res.z = (qVal + Offset[blockIdx]) * Scale[blockIdx];
+            }
+            // Element 3
+            if (gn + 3 < pc.N) {
+                uint blockIdx = baseBlockIdx + 3;
+                float16_t qVal = float16_t(Q[linearIdx + 3]);
+                res.w = (qVal + Offset[blockIdx]) * Scale[blockIdx];
             }
         }
         Dst[dstTileOffsetVec + idx] = res;
