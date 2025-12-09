@@ -8,6 +8,7 @@
 #include <cstring>
 #include <cmath>
 #include <limits>
+#include <cstdlib>
 
 using namespace vkcompute;
 
@@ -30,7 +31,7 @@ static std::vector<float> unpackMatrixC_C4(const std::vector<float>& src, uint32
 }
 
 // Pack B (int8) in row-major KxN; dequant on device to coop layout.
-int main() {
+int main(int argc, char** argv) {
     try {
         VkContext ctx(false);
         if (!ctx.supportsFP16() || !ctx.supportsCoopMat()) {
@@ -38,11 +39,20 @@ int main() {
             return -1;
         }
 
-        // Dimensions (small for demo). OC=N, IC=K.
-        uint32_t M = 1024;      // batch rows
-        uint32_t K = 2560;     // input channels
-        uint32_t N = 151936;     // output channels
-        uint32_t blockSize = 128; // per-block along K
+        // Dimensions. OC=N, IC=K.
+        // Defaults
+        uint32_t M = 1024;
+        uint32_t K = 2560;
+        uint32_t N = 4096;
+        bool useInt4 = true;
+        uint32_t blockSize = 128;
+
+        if (argc > 1) M = std::atoi(argv[1]);
+        if (argc > 2) K = std::atoi(argv[2]);
+        if (argc > 3) N = std::atoi(argv[3]);
+        if (argc > 4) useInt4 = bool(std::atoi(argv[4]));
+        if (argc > 5) blockSize = std::atoi(argv[5]);
+
         uint32_t blocksPerRow = (K + blockSize - 1) / blockSize;
 
         uint32_t padM = alignTo(M, 64);
@@ -51,7 +61,6 @@ int main() {
 
         std::cout << "MatMul Int8 Block Demo: M=" << M << " N=" << N << " K=" << K << std::endl;
 
-        bool useInt4 = true;
         if (useInt4) std::cout << "Mode: Int4" << std::endl;
         else std::cout << "Mode: Int8" << std::endl;
 
