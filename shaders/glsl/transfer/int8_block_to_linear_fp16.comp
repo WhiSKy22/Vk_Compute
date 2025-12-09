@@ -40,6 +40,6 @@ void main() {
     float16_t zp = Offset[blockIdx];
     int q = int(Q[idx]);
 
-    float16_t deq = (float16_t(q) - zp) * scale;
+    float16_t deq = (float16_t(q) + zp) * scale;
     Dst[idx] = deq;
 }

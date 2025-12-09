@@ -78,25 +78,25 @@ void main() {
             // Element 0
             if (gn < pc.N) {
                 float16_t qVal = float16_t(bitfieldExtract(packedQ_int, 0, 8));
-                res.x = (qVal - Offset[baseBlockIdx]) * Scale[baseBlockIdx];
+                res.x = (qVal + Offset[baseBlockIdx]) * Scale[baseBlockIdx];
             }
             // Element 1
             if (gn + 1 < pc.N) {
                 uint blockIdx = baseBlockIdx + 1;
                 float16_t qVal = float16_t(bitfieldExtract(packedQ_int, 8, 8));
-                res.y = (qVal - Offset[blockIdx]) * Scale[blockIdx];
+                res.y = (qVal + Offset[blockIdx]) * Scale[blockIdx];
             }
             // Element 2
             if (gn + 2 < pc.N) {
                 uint blockIdx = baseBlockIdx + 2;
                 float16_t qVal = float16_t(bitfieldExtract(packedQ_int, 16, 8));
-                res.z = (qVal - Offset[blockIdx]) * Scale[blockIdx];
+                res.z = (qVal + Offset[blockIdx]) * Scale[blockIdx];
             }
             // Element 3
             if (gn + 3 < pc.N) {
                 uint blockIdx = baseBlockIdx + 3;
                 float16_t qVal = float16_t(bitfieldExtract(packedQ_int, 24, 8));
-                res.w = (qVal - Offset[blockIdx]) * Scale[blockIdx];
+                res.w = (qVal + Offset[blockIdx]) * Scale[blockIdx];
             }
         }
         Dst[dstTileOffsetVec + idx] = res;
