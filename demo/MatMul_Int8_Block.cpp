@@ -1,5 +1,6 @@
 #include "Vk_Compute/VkContext.hpp"
 #include "Vk_Compute/Runtime.hpp"
+#include "Vk_Compute/Util.hpp"
 #include <vector>
 #include <iostream>
 #include <chrono>
@@ -267,30 +268,49 @@ int main() {
         // Runtime is already in FP16 mode.
         // We use "matmul_bias" which resolves to "matmul_bias_fp16.spv" in FP16 mode.
 
-        struct { uint M; uint N; uint K; } pcRef { M, N, K };
+        // [Modified] Added OffsetY to the struct
+        struct { uint32_t M; uint32_t N; uint32_t K; uint32_t OffsetY; } pcRef = {M, N, K, 0};
         std::vector<uint8_t> pcRefData(sizeof(pcRef));
-        std::memcpy(pcRefData.data(), &pcRef, sizeof(pcRef));
 
         // Local size 16x16
         uint32_t localX = 16;
         uint32_t localY = 16;
-        ComputeOpSpec opRefSpec {
-            "matmul_ref", "shaders/spv", "matmul_bias", 
-            {tA, tB_ref, tBias}, {tC_ref},
-            {(N + localX - 1) / localX, (M + localY - 1) / localY, 1},
-            pcRefData,
-            {localX, localY, 1}
-        };
-        ComputeOp* opRef = runtime.createOp(opRefSpec);
 
         // 3. Run Ref (Dequant + MatMul)
+        
+        // [Fix] Step 1: Run Dequant first (once) and submit immediately
         runtime.beginRecord();
         runtime.enqueue(opDequant);
-        runtime.enqueue(opRef);
         runtime.endRecord();
-        
         runtime.inference();
 
+        // Split into tiles along M to avoid TDR (Timeout Detection and Recovery)
+        // We dispatch row-blocks sequentially.
+        uint32_t groupsM = (M + localY - 1) / localY;
+        uint32_t groupsN = (N + localX - 1) / localX;
+
+        for (uint32_t gy = 0; gy < groupsM; ++gy) {
+            // [Modified] Update OffsetY for current tile
+            pcRef.OffsetY = gy * localY;
+            std::memcpy(pcRefData.data(), &pcRef, sizeof(pcRef));
+
+            ComputeOpSpec opRefSpec {
+                "matmul_ref_tile_" + std::to_string(gy), 
+                "shaders/spv", "matmul_bias", 
+                {tA, tB_ref, tBias}, {tC_ref},
+                {groupsN, 1, 1},
+                pcRefData,
+                {localX, localY, 1}
+            };
+            ComputeOp* opRef = runtime.createOp(opRefSpec);
+            
+            // [Fix] Step 2: Submit and wait for each tile individually to avoid TDR
+            runtime.beginRecord();
+            runtime.enqueue(opRef);
+            runtime.endRecord();
+            runtime.inference();
+        }
+        
         // 4. Read back
         std::vector<float> ref(M * N);
         runtime.loadOutput(*tC_ref, ref.data(), ref.size() * sizeof(float));
@@ -306,16 +326,8 @@ int main() {
         }
 
         // 7. Compare
-        float tol = 0.1f; 
-        size_t mismatches = 0;
-        float maxDiff = 0.0f;
-        for (size_t i = 0; i < ref.size(); ++i) {
-            float diff = std::fabs(gpu[i] - ref[i]);
-            if (diff > tol) mismatches++;
-            if (diff > maxDiff) maxDiff = diff;
-        }
-        std::cout << "Check vs GPU FP16 Ref: tol=" << tol << ", mismatches=" << mismatches << "/" << ref.size()
-                  << ", maxDiff=" << maxDiff << std::endl;
+        std::cout << "Check vs GPU FP16 Ref:" << std::endl;
+        verifyFloatResult(gpu.data(), ref.data(), ref.size(), 0.1f);
 
         std::cout << "Int8 block demo done." << std::endl;
     } catch (const std::exception& e) {
