@@ -143,7 +143,11 @@ void Runtime::inference() {
         std::cerr << "vkQueueSubmit failed with error: " << result << std::endl;
         throw std::runtime_error("Failed to submit inference.");
     }
-    vkQueueWaitIdle(ctx_.computeQueue());
+    result = vkQueueWaitIdle(ctx_.computeQueue());
+    if (result != VK_SUCCESS) {
+        std::cerr << "vkQueueWaitIdle failed with error: " << result << std::endl;
+        throw std::runtime_error("Failed to wait for queue idle.");
+    }
 }
 
 void Runtime::showPerf() {

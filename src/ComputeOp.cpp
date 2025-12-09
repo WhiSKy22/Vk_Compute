@@ -214,6 +214,6 @@ void ComputeOp::record(VkCommandBuffer cmd) const {
                           0, static_cast<uint32_t>(spec_.pushConstants.size()), 
                           spec_.pushConstants.data());
     }
-    
-    vkCmdDispatch(cmd, groupCount.x, groupCount.y, groupCount.z);
+
+    vkCmdDispatch(cmd, spec_.groupCount.x, spec_.groupCount.y, spec_.groupCount.z);
 }

@@ -76,10 +76,12 @@ int main() {
             return -1;
         }
 
+        Precision precision = Precision::FP16;
+
         // 1. Define Dimensions
-        uint32_t M = 1;
-        uint32_t N = 10;
-        uint32_t K = 8;
+        uint32_t M = 128;
+        uint32_t N = 151936;
+        uint32_t K = 2560;
 
         std::cout << "MatMul Bias Demo: M=" << M << ", N=" << N << ", K=" << K << std::endl;
 
@@ -104,7 +106,7 @@ int main() {
 
         // 3. Setup Runtime
         Runtime runtime(ctx);
-        runtime.setPrecision(Precision::FP16);
+        runtime.setPrecision(precision);
         runtime.enableTimeProfile();
 
         // 4. Create Tensors
@@ -180,7 +182,7 @@ int main() {
         std::memcpy(pc3Data.data(), &pc3, sizeof(PushConstsY));
 
         // Activation Mode: 0=None, 1=ReLU, 2=ReLU6
-        int activationMode = 2;
+        int activationMode = 0;
 
         // Restore dynamic local size calculation
         uint32_t subgroupSize = ctx.getSubgroupSize();
@@ -234,11 +236,11 @@ int main() {
         runtime.loadOutput(*tResult_C4, gpuResultPacked.data(), gpuResultPacked.size() * sizeof(float));
         std::vector<float> gpuResult = unpackMatrixC_C4(gpuResultPacked, M, N);
 
-        std::cout << "Computing Reference on GPU (Naive FP16)..." << std::endl;
+        std::cout << "Computing Reference on GPU ..." << std::endl;
         std::vector<float> refResult(M * N);
         {
             Runtime refRuntime(ctx);
-            refRuntime.setPrecision(Precision::FP16);
+            refRuntime.setPrecision(precision);
             
             TensorSpec specA{"Ref_A", TensorScalarType::Float32, {M, K}, TensorUsage::Input};
             TensorSpec specB{"Ref_B", TensorScalarType::Float32, {K, N}, TensorUsage::Input};
@@ -257,22 +259,39 @@ int main() {
             // Here we upload N elements from the start of hostBias.
             refRuntime.loadInput(*tBiasRef, hostBias.data(), N * sizeof(float));
             
-            struct { uint32_t M; uint32_t N; uint32_t K; } dims = {M, N, K};
+            // [Modified] Added OffsetY to the struct
+            struct { uint32_t M; uint32_t N; uint32_t K; uint32_t OffsetY; } dims = {M, N, K, 0};
             std::vector<uint8_t> pc(sizeof(dims));
-            std::memcpy(pc.data(), &dims, sizeof(dims));
             
-            ComputeOpSpec refOpSpec{
-                "ref_matmul_bias", "shaders/spv", "matmul_bias",
-                {tA, tB, tBiasRef}, {tC},
-                {UP_DIV(N, 16), UP_DIV(M, 16), 1}, pc, {16, 16, 1}
-            };
-            ComputeOp* refOp = refRuntime.createOp(refOpSpec);
+            // Split into tiles along M to avoid TDR (Timeout Detection and Recovery)
+            // We dispatch row-blocks sequentially.
+            uint32_t groupsM = UP_DIV(M, 16);
+            uint32_t groupsN = UP_DIV(N, 16);
             
-            refRuntime.beginRecord(); 
-            refRuntime.enqueue(refOp); 
-            refRuntime.endRecord();
+            for (uint32_t gy = 0; gy < groupsM; ++gy) {
+                // [Modified] Update OffsetY for current tile
+                dims.OffsetY = gy * 16; 
+                std::memcpy(pc.data(), &dims, sizeof(dims));
+
+                ComputeOpSpec refOpSpec{
+                    "ref_matmul_bias_tile_" + std::to_string(gy), 
+                    "shaders/spv", 
+                    "matmul_bias",
+                    {tA, tB, tBiasRef}, {tC},
+                    {groupsN, 1, 1}, // Dispatch 1 group in Y (16 rows)
+                    pc, 
+                    {16, 16, 1},
+                };
+                
+                ComputeOp* refOp = refRuntime.createOp(refOpSpec);
+                
+                refRuntime.beginRecord();
+                refRuntime.enqueue(refOp);
+                refRuntime.endRecord();
+                
+                refRuntime.inference(); // Submit and wait for each tile
+            }
             
-            refRuntime.inference();
             refRuntime.loadOutput(*tC, refResult.data(), refResult.size() * sizeof(float));
 
             // Apply Activation manually on CPU for reference to match the fused operator

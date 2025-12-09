@@ -1,5 +1,7 @@
 #include "Vk_Compute/Util.hpp"
 #include <iostream>
+#include <vector>
+#include <cmath>
 
 namespace vkcompute {
 void printApiVersion(uint32_t apiVersion) {
@@ -25,6 +27,7 @@ bool verifyFloatResult(const float* gpuResult,
     size_t maxAbsErrorIndex = 0;
     size_t maxRelErrorIndex = 0;
     size_t errorCount = 0;
+    std::vector<size_t> errorIndices;
     
     for (size_t i = 0; i < count; ++i) {
         float absError = std::abs(gpuResult[i] - refResult[i]);
@@ -49,6 +52,9 @@ bool verifyFloatResult(const float* gpuResult,
         
         if (relError > tolerance) {
             errorCount++;
+            if (errorIndices.size() < 10) {
+                errorIndices.push_back(i);
+            }
         }
     }
     
@@ -62,6 +68,18 @@ bool verifyFloatResult(const float* gpuResult,
         if (errorCount > 0) {
             std::cout << "  Error count: " << errorCount << "/" << count 
                       << " (tolerance: " << (tolerance * 100.0f) << "%)" << std::endl;
+            
+            std::cout << "  First " << errorIndices.size() << " errors details:" << std::endl;
+            for (size_t idx : errorIndices) {
+                float absErr = std::abs(gpuResult[idx] - refResult[idx]);
+                float relErr = (std::abs(refResult[idx]) > 1e-10f) ? (absErr / std::abs(refResult[idx])) : absErr;
+                std::cout << "    Index " << idx 
+                          << ": GPU=" << gpuResult[idx] 
+                          << ", Ref=" << refResult[idx] 
+                          << ", AbsErr=" << absErr 
+                          << ", RelErr=" << (relErr * 100.0f) << "%" 
+                          << std::endl;
+            }
         }
     }
     

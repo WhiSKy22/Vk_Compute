@@ -22,10 +22,11 @@ layout(push_constant) uniform PushConstants {
     uint M;  // rows of A and C
     uint N;  // cols of B and C
     uint K;  // cols of A, rows of B
+    uint OffsetY; // 新增偏移量
 } pc;
 
 void main() {
-    uint row = gl_GlobalInvocationID.y;
+    uint row = gl_GlobalInvocationID.y + pc.OffsetY;
     uint col = gl_GlobalInvocationID.x;
     
     if (row >= pc.M || col >= pc.N) return;
