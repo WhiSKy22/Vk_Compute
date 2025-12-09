@@ -14,7 +14,7 @@ layout(constant_id = 3) const uint COOP_K = 16;
 layout(constant_id = 4) const uint COOP_N = 64;
 
 layout(binding = 0) readonly buffer QBuffer {
-    int8_t Q[];
+    uint Q[]; // [Opt] Changed to uint for vectorized load (4x int8)
 };
 layout(binding = 1) readonly buffer ScaleBuffer {
     float16_t Scale[]; 
@@ -65,28 +65,36 @@ void main() {
         if (gk < pc.K) {
             uint rowBlockIdx = gk / pc.blockSize;
             
-            // Unroll 4x manually to fill the vector
-            // Note: Scale/Offset access is strided by blocksPerRow, so we can't easily vectorize the load
-            
+            // [Opt] Vectorized Load: Read 4 int8 values as one uint
+            // Assumes pc.N is a multiple of 4 for alignment
+            uint packedQ = Q[(gk * pc.N + gn) / 4];
+            int packedQ_int = int(packedQ); // Cast to int for sign-extension in bitfieldExtract
+
+            // Precompute base block index
+            uint baseBlockIdx = gn * blocksPerRow + rowBlockIdx;
+
             // Element 0
             if (gn < pc.N) {
-                uint blockIdx = gn * blocksPerRow + rowBlockIdx;
-                res.x = (float16_t(Q[gk * pc.N + gn]) - Offset[blockIdx]) * Scale[blockIdx];
+                float16_t qVal = float16_t(bitfieldExtract(packedQ_int, 0, 8));
+                res.x = (qVal - Offset[baseBlockIdx]) * Scale[baseBlockIdx];
             }
             // Element 1
             if (gn + 1 < pc.N) {
-                uint blockIdx = (gn + 1) * blocksPerRow + rowBlockIdx;
-                res.y = (float16_t(Q[gk * pc.N + gn + 1]) - Offset[blockIdx]) * Scale[blockIdx];
+                uint blockIdx = baseBlockIdx + blocksPerRow;
+                float16_t qVal = float16_t(bitfieldExtract(packedQ_int, 8, 8));
+                res.y = (qVal - Offset[blockIdx]) * Scale[blockIdx];
             }
             // Element 2
             if (gn + 2 < pc.N) {
-                uint blockIdx = (gn + 2) * blocksPerRow + rowBlockIdx;
-                res.z = (float16_t(Q[gk * pc.N + gn + 2]) - Offset[blockIdx]) * Scale[blockIdx];
+                uint blockIdx = baseBlockIdx + 2 * blocksPerRow;
+                float16_t qVal = float16_t(bitfieldExtract(packedQ_int, 16, 8));
+                res.z = (qVal - Offset[blockIdx]) * Scale[blockIdx];
             }
             // Element 3
             if (gn + 3 < pc.N) {
-                uint blockIdx = (gn + 3) * blocksPerRow + rowBlockIdx;
-                res.w = (float16_t(Q[gk * pc.N + gn + 3]) - Offset[blockIdx]) * Scale[blockIdx];
+                uint blockIdx = baseBlockIdx + 3 * blocksPerRow;
+                float16_t qVal = float16_t(bitfieldExtract(packedQ_int, 24, 8));
+                res.w = (qVal - Offset[blockIdx]) * Scale[blockIdx];
             }
         }
         Dst[dstTileOffsetVec + idx] = res;
