@@ -67,8 +67,8 @@ int main(int argc, char** argv) {
         // Host data
         std::vector<float> hostA(M * K);
         std::vector<int8_t> hostB_q;
-        if (useInt4) hostB_q.resize(K * N / 2);
-        else hostB_q.resize(K * N);
+        size_t bqSize = useInt4 ? ((static_cast<size_t>(K) * N + 1) / 2) : static_cast<size_t>(K) * N;
+        hostB_q.resize(bqSize);
 
         std::vector<float> hostScale(N * blocksPerRow);
         std::vector<float> hostZp(N * blocksPerRow);
@@ -121,7 +121,7 @@ int main(int argc, char** argv) {
 
         // Tensor specs
         TensorSpec specA{"A", TensorScalarType::Float32, {M, K}, TensorUsage::Input};
-        TensorSpec specBq{"Bq", TensorScalarType::Int8, {K, useInt4 ? N / 2 : N}, TensorUsage::Input};
+        TensorSpec specBq{"Bq", TensorScalarType::Int8, {(uint32_t)bqSize}, TensorUsage::Input};
         TensorSpec specScale{"Scale", TensorScalarType::Float32, {N * blocksPerRow}, TensorUsage::Input};
         TensorSpec specZp{"Zp", TensorScalarType::Float32, {N * blocksPerRow}, TensorUsage::Input};
         // New specs for optimized layout
