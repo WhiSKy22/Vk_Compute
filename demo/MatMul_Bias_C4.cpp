@@ -45,9 +45,7 @@ std::vector<float> unpackMatrixC_C4(const std::vector<float>& src, uint32_t M, u
     return dst;
 }
 
-std::vector<float> packMatrixB_Coop(const std::vector<float>& src, uint32_t K, uint32_t N, uint32_t paddedK, uint32_t paddedN) {
-    const uint32_t COOP_K = 16;
-    const uint32_t COOP_N = 64;
+std::vector<float> packMatrixB_Coop(const std::vector<float>& src, uint32_t K, uint32_t N, uint32_t paddedK, uint32_t paddedN, uint32_t COOP_K, uint32_t COOP_N) {
     std::vector<float> dst(paddedK * paddedN, 0.0f);
     uint32_t tilesK = paddedK / COOP_K;
     uint32_t tilesN = paddedN / COOP_N;
@@ -68,7 +66,7 @@ std::vector<float> packMatrixB_Coop(const std::vector<float>& src, uint32_t K, u
     return dst;
 }
 
-int main() {
+int main(int argc, char** argv) {
     try {
         VkContext ctx(false);
         if (!ctx.supportsFP16() || !ctx.supportsCoopMat()) {
@@ -80,14 +78,22 @@ int main() {
 
         // 1. Define Dimensions
         uint32_t M = 128;
-        uint32_t N = 151936;
         uint32_t K = 2560;
+        uint32_t N = 151936;
+
+        if (argc > 1) M = std::atoi(argv[1]);
+        if (argc > 2) K = std::atoi(argv[2]);
+        if (argc > 3) N = std::atoi(argv[3]);
 
         std::cout << "MatMul Bias Demo: M=" << M << ", N=" << N << ", K=" << K << std::endl;
 
-        uint32_t padM = alignTo(M, 64);
-        uint32_t padN = alignTo(N, 64);
-        uint32_t padK = alignTo(K, 16);
+        uint32_t COOP_M = 64;
+        uint32_t COOP_N = 32;
+        uint32_t COOP_K = 16;
+
+        uint32_t padM = alignTo(M, COOP_M);
+        uint32_t padN = alignTo(N, COOP_N);
+        uint32_t padK = alignTo(K, COOP_K);
 
         // 2. Prepare Host Data
         std::vector<float> hostA_raw(M * K);
@@ -102,7 +108,7 @@ int main() {
 
         // Pre-process Layouts
         std::vector<float> hostA_c4 = packMatrixA_C4(hostA_raw, M, K);
-        std::vector<float> hostB_coop = packMatrixB_Coop(hostB_raw, K, N, padK, padN);
+        std::vector<float> hostB_coop = packMatrixB_Coop(hostB_raw, K, N, padK, padN, COOP_K, COOP_N);
 
         // 3. Setup Runtime
         Runtime runtime(ctx);
@@ -139,8 +145,9 @@ int main() {
         std::memcpy(pc1Data.data(), &pc1, sizeof(PushConstsX));
 
         // Configurable Tile Sizes for Transfer
-        uint32_t transTileM = 64;
-        uint32_t transTileK = 16;
+        // Use COOP dimensions for transfer tile sizes
+        uint32_t transTileM = COOP_M;
+        uint32_t transTileK = COOP_K;
         uint32_t transLocalX = 64;
 
         ComputeOpSpec op1Spec{
@@ -169,9 +176,10 @@ int main() {
             "matmul_bias_coop_fully_packed", 
             {tA_Coop, tB_Coop, tBias}, 
             {tResult_Coop},
-            {padN / 64, padM / 64, 1},
+            {padN / COOP_N, padM / COOP_M, 1},
             pc2Data,
-            {ctx.getSubgroupSize(), 1, 1}
+            {ctx.getSubgroupSize(), 1, 1},
+            {{3, COOP_M}, {4, COOP_N}, {5, COOP_K}}
         };
         ComputeOp* op2 = runtime.createOp(op2Spec);
 

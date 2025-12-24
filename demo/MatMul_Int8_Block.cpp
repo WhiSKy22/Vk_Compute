@@ -55,9 +55,13 @@ int main(int argc, char** argv) {
 
         uint32_t blocksPerRow = (K + blockSize - 1) / blockSize;
 
-        uint32_t padM = alignTo(M, 64);
-        uint32_t padK = alignTo(K, 16);
-        uint32_t padN = alignTo(N, 64);
+        uint32_t COOP_M = 64;
+        uint32_t COOP_N = 64;
+        uint32_t COOP_K = 16;
+
+        uint32_t padM = alignTo(M, COOP_M);
+        uint32_t padK = alignTo(K, COOP_K);
+        uint32_t padN = alignTo(N, COOP_N);
 
         std::cout << "MatMul Int8 Block Demo: M=" << M << " N=" << N << " K=" << K << std::endl;
 
@@ -191,9 +195,9 @@ int main(int argc, char** argv) {
         ComputeOpSpec opA{
             "c4_to_coop", "shaders/spv", "c4_to_coop",
             {tA_C4}, {tAcoop},
-            {padK / 16, padM / 64, 1}, pcAdata,
+            {padK / COOP_K, padM / COOP_M, 1}, pcAdata,
             {64, 1, 1},
-            {{3, 64}, {4, 16}}
+            {{3, COOP_M}, {4, COOP_K}}
         };
         ComputeOp* op0 = runtime.createOp(opA);
 
@@ -204,8 +208,9 @@ int main(int argc, char** argv) {
         ComputeOpSpec opB{
             "int8_block_to_coop", "shaders/spv", useInt4 ? "int4_block_to_coop" : "int8_block_to_coop",
             {tBq, tScaleOpt, tZpOpt}, {tBcoop}, // Use tScaleOpt and tZpOpt
-            {padN / 64, padK / 16, 1}, pcBdata,
-            {256, 1, 1}
+            {padN / COOP_N, padK / COOP_K, 1}, pcBdata,
+            {256, 1, 1},
+            {{3, COOP_K}, {4, COOP_N}}
         };
         ComputeOp* op1 = runtime.createOp(opB);
 
@@ -216,8 +221,9 @@ int main(int argc, char** argv) {
         ComputeOpSpec op2{
             "matmul_coop_bias", "shaders/spv", "matmul_bias_coop_fully_packed",
             {tAcoop, tBcoop, tBias}, {tCcoop},
-            {padN / 64, padM / 64, 1}, pcMatData,
-            {ctx.getSubgroupSize(), 1, 1}
+            {padN / COOP_N, padM / COOP_M, 1}, pcMatData,
+            {ctx.getSubgroupSize(), 1, 1},
+            {{3, COOP_M}, {4, COOP_N}, {5, COOP_K}}
         };
         ComputeOp* op2p = runtime.createOp(op2);
 
@@ -398,7 +404,7 @@ int main(int argc, char** argv) {
             for (auto& v : ref) if (v < 0.0f) v = 0.0f;
         } else if (activationMode == 2) { // ReLU6
             for (auto& v : ref) {
-                if (v < 0.0f) v = 0.0f;
+                if (v < 0.0f) v = 0.0f; 
                 if (v > 6.0f) v = 6.0f;
             }
         }
