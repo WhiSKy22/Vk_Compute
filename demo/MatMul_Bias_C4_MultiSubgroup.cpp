@@ -88,7 +88,6 @@ PerfResult runBenchmark(VkContext& ctx,
                         const std::vector<float>& hostB_raw,
                         const std::vector<float>& hostBias_raw,
                         bool verify = false) {
-    
     // Align to 128 for both modes to ensure fair comparison and compatibility with MultiSubgroup
     uint32_t padM = alignTo(M, 128);
     uint32_t padN = alignTo(N, 128);
@@ -137,7 +136,7 @@ PerfResult runBenchmark(VkContext& ctx,
         "c4_to_coop", "shaders/spv", "c4_to_coop",
         {tA_C4}, {tA_Coop},
         {padK / 16, padM / 64, 1}, pc1Data,
-        {64, 1, 1}, // Local Size
+        {ctx.getSubgroupSize() * 4, 1, 1}, // Local Size
         {
             {3, 64},
         }

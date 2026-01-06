@@ -196,7 +196,7 @@ int main(int argc, char** argv) {
             "c4_to_coop", "shaders/spv", "c4_to_coop",
             {tA_C4}, {tAcoop},
             {padK / COOP_K, padM / COOP_M, 1}, pcAdata,
-            {64, 1, 1},
+            {ctx.getSubgroupSize() * 4, 1, 1},
             {{3, COOP_M}, {4, COOP_K}}
         };
         ComputeOp* op0 = runtime.createOp(opA);

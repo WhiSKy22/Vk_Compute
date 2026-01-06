@@ -188,7 +188,7 @@ int main() {
             {tA_Coop},   // Output
             {padK / 16, padM / 64, 1}, // Dispatch
             pc1Data,
-            {64, 1, 1}, // Local Size
+            {ctx.getSubgroupSize() * 4, 1, 1}, // Local Size
             {
                 {3, 64}, // TILE_M
                 {4, 16}  // TILE_K

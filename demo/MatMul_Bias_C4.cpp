@@ -148,7 +148,7 @@ int main(int argc, char** argv) {
         // Use COOP dimensions for transfer tile sizes
         uint32_t transTileM = COOP_M;
         uint32_t transTileK = COOP_K;
-        uint32_t transLocalX = 64;
+        uint32_t transLocalX = ctx.getSubgroupSize() * 4;
 
         ComputeOpSpec op1Spec{
             "c4_to_coop", "shaders/spv", "c4_to_coop",
