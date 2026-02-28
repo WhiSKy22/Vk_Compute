@@ -1,0 +1,160 @@
+#version 450
+#extension GL_EXT_shader_explicit_arithmetic_types_int8 : require
+#extension GL_EXT_shader_8bit_storage : require
+#extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
+#extension GL_EXT_shader_16bit_storage : require
+
+// Convert per-block packed int4 weights from [padN, padK] to coop-packed [Kt, Nt, K, N].
+// Int4 packing rule: even linear index -> high nibble, odd index -> low nibble.
+layout(local_size_x_id = 0, local_size_y = 1, local_size_z = 1) in;
+
+layout(constant_id = 3) const uint COOP_K = 16;
+layout(constant_id = 4) const uint COOP_N = 64;
+
+layout(binding = 0) readonly buffer QBuffer {
+    uint8_t Q[];
+};
+layout(binding = 1) readonly buffer ScaleBuffer {
+    float16_t Scale[];
+};
+layout(binding = 2) readonly buffer OffsetBuffer {
+    float16_t Offset[];
+};
+layout(binding = 3) writeonly buffer DstBuffer {
+    f16vec4 Dst[];
+};
+
+layout(push_constant) uniform PushConsts {
+    uint K;
+    uint N;
+    uint padK;
+    uint padN;
+    uint blockSize;
+} pc;
+
+const uint SH_STRIDE = 17; // COOP_K + 1 to reduce shared bank conflicts on transpose reads.
+shared float16_t shTile[1088]; // COOP_N * SH_STRIDE = 64 * 17
+
+void main() {
+    const uint tileN = gl_WorkGroupID.x;
+    const uint tileK = gl_WorkGroupID.y;
+    const uint tid = gl_LocalInvocationID.x;
+    const uint groupSize = gl_WorkGroupSize.x;
+
+    const uint tileElems = COOP_N * COOP_K;
+    const uint totalVec = tileElems / 4;
+    const uint blocksPerRow = (pc.padK + pc.blockSize - 1) / pc.blockSize;
+
+    // Stage 1: each thread handles 4 contiguous K values for one N.
+    const uint chunksPerN = COOP_K / 4;
+    const uint totalChunks = COOP_N * chunksPerN;
+    for (uint chunk = tid; chunk < totalChunks; chunk += groupSize) {
+        const uint nInTile = chunk / chunksPerN;
+        const uint kChunk = chunk % chunksPerN;
+        const uint kBaseInTile = kChunk * 4;
+
+        const uint gn = tileN * COOP_N + nInTile;
+        const uint gkBase = tileK * COOP_K + kBaseInTile;
+
+        float16_t r0 = 0.0hf;
+        float16_t r1 = 0.0hf;
+        float16_t r2 = 0.0hf;
+        float16_t r3 = 0.0hf;
+
+        if (gn < pc.N) {
+            const bool k0 = gkBase < pc.K;
+            const bool k1 = (gkBase + 1u) < pc.K;
+            const bool k2 = (gkBase + 2u) < pc.K;
+            const bool k3 = (gkBase + 3u) < pc.K;
+
+            const uint blk0 = gkBase / pc.blockSize;
+            const uint blk3 = (gkBase + 3u) / pc.blockSize;
+            const bool sameBlock = (blk0 == blk3);
+
+            float16_t s = 0.0hf;
+            float16_t z = 0.0hf;
+            if (sameBlock && k0) {
+                const uint scaleIdx = gn * blocksPerRow + blk0;
+                s = Scale[scaleIdx];
+                z = Offset[scaleIdx];
+            }
+
+            if (k0 || k1 || k2 || k3) {
+                const uint qLinear = gn * pc.padK + gkBase;
+                const uint byteIdx = qLinear >> 1;
+                const uint8_t packed0 = Q[byteIdx];
+                const uint8_t packed1 = Q[byteIdx + 1u];
+
+                const uint raw0 = (uint(packed0) >> 4) & 0xFu;
+                const uint raw1 = uint(packed0) & 0xFu;
+                const uint raw2 = (uint(packed1) >> 4) & 0xFu;
+                const uint raw3 = uint(packed1) & 0xFu;
+
+                if (k0) {
+                    float16_t s0 = s;
+                    float16_t z0 = z;
+                    if (!sameBlock) {
+                        const uint scaleIdx = gn * blocksPerRow + (gkBase / pc.blockSize);
+                        s0 = Scale[scaleIdx];
+                        z0 = Offset[scaleIdx];
+                    }
+                    r0 = (float16_t(raw0) - 8.0hf) * s0 + z0;
+                }
+                if (k1) {
+                    float16_t s1 = s;
+                    float16_t z1 = z;
+                    if (!sameBlock) {
+                        const uint scaleIdx = gn * blocksPerRow + ((gkBase + 1u) / pc.blockSize);
+                        s1 = Scale[scaleIdx];
+                        z1 = Offset[scaleIdx];
+                    }
+                    r1 = (float16_t(raw1) - 8.0hf) * s1 + z1;
+                }
+                if (k2) {
+                    float16_t s2 = s;
+                    float16_t z2 = z;
+                    if (!sameBlock) {
+                        const uint scaleIdx = gn * blocksPerRow + ((gkBase + 2u) / pc.blockSize);
+                        s2 = Scale[scaleIdx];
+                        z2 = Offset[scaleIdx];
+                    }
+                    r2 = (float16_t(raw2) - 8.0hf) * s2 + z2;
+                }
+                if (k3) {
+                    float16_t s3 = s;
+                    float16_t z3 = z;
+                    if (!sameBlock) {
+                        const uint scaleIdx = gn * blocksPerRow + ((gkBase + 3u) / pc.blockSize);
+                        s3 = Scale[scaleIdx];
+                        z3 = Offset[scaleIdx];
+                    }
+                    r3 = (float16_t(raw3) - 8.0hf) * s3 + z3;
+                }
+            }
+        }
+
+        const uint shBase = nInTile * SH_STRIDE + kBaseInTile;
+        shTile[shBase + 0u] = r0;
+        shTile[shBase + 1u] = r1;
+        shTile[shBase + 2u] = r2;
+        shTile[shBase + 3u] = r3;
+    }
+
+    barrier();
+
+    // Stage 2: K-major vectorized write to coop-tile destination layout.
+    const uint tilesN = pc.padN / COOP_N;
+    const uint dstTileOffsetVec = (tileK * tilesN + tileN) * totalVec;
+
+    for (uint vecIdx = tid; vecIdx < totalVec; vecIdx += groupSize) {
+        const uint elem = vecIdx * 4;
+        const uint kInTile = elem / COOP_N;
+        const uint nBase = elem % COOP_N;
+
+        Dst[dstTileOffsetVec + vecIdx] = f16vec4(
+            shTile[(nBase + 0) * SH_STRIDE + kInTile],
+            shTile[(nBase + 1) * SH_STRIDE + kInTile],
+            shTile[(nBase + 2) * SH_STRIDE + kInTile],
+            shTile[(nBase + 3) * SH_STRIDE + kInTile]);
+    }
+}
