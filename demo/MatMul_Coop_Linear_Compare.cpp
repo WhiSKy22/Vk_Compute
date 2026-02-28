@@ -163,7 +163,7 @@ RunResult runBaselineBlockLinear(const VkContext& ctx,
                                  uint32_t padK,
                                  int iterations) {
     RunResult result;
-    result.title = "Baseline blockLinear (MatMul_C4 style)";
+    result.title = "A-block + B-block (MatMul_C4 style)";
 
     Runtime runtime(ctx);
     runtime.setPrecision(Precision::FP16);
@@ -307,78 +307,83 @@ RunResult runBaselineBlockLinear(const VkContext& ctx,
     return result;
 }
 
-RunResult runLinearPadded(const VkContext& ctx,
-                          const std::vector<float>& hostA_raw,
-                          const std::vector<float>& hostB_raw,
-                          uint32_t M,
-                          uint32_t N,
-                          uint32_t K,
-                          uint32_t padM,
-                          uint32_t padN,
-                          uint32_t padK,
-                          int iterations) {
+RunResult runABlockBLinear(const VkContext& ctx,
+                           const std::vector<float>& hostA_raw,
+                           const std::vector<float>& hostB_raw,
+                           uint32_t M,
+                           uint32_t N,
+                           uint32_t K,
+                           uint32_t padM,
+                           uint32_t padN,
+                           uint32_t padK,
+                           int iterations) {
     RunResult result;
-    result.title = "New non-blockLinear (row-major padded)";
+    result.title = "A-block + B-linear (new)";
 
     Runtime runtime(ctx);
     runtime.setPrecision(Precision::FP16);
     runtime.enableTimeProfile();
 
+    std::vector<float> hostA_c4 = packMatrixA_C4(hostA_raw, M, K);
     std::vector<float> hostB_pad = padMatrixRowMajor(hostB_raw, K, N, padK, padN);
 
-    TensorSpec specA_raw{"A_raw", TensorScalarType::Float32, {M, K}, TensorUsage::Input};
-    TensorSpec specA_pad{"A_pad", TensorScalarType::Float32, {padM, padK}, TensorUsage::Inter};
-    TensorSpec specB_pad{"B_pad", TensorScalarType::Float32, {padK, padN}, TensorUsage::Input};
-    TensorSpec specC_pad{"C_pad", TensorScalarType::Float32, {padM, padN}, TensorUsage::Inter};
-    TensorSpec specC_out{"C_out", TensorScalarType::Float32, {M, N}, TensorUsage::Output};
+    TensorSpec specA_C4{"A_C4", TensorScalarType::Float32, {static_cast<uint32_t>(hostA_c4.size())}, TensorUsage::Input};
+    TensorSpec specA_Coop{"A_Coop", TensorScalarType::Float32, {padM, padK}, TensorUsage::Inter};
+    TensorSpec specB_Pad{"B_Pad", TensorScalarType::Float32, {padK, padN}, TensorUsage::Input};
+    TensorSpec specC_Pad{"C_Pad", TensorScalarType::Float32, {padM, padN}, TensorUsage::Inter};
+    TensorSpec specC_Out{"C_Out", TensorScalarType::Float32, {M, N}, TensorUsage::Output};
 
-    Tensor* tA_raw = runtime.createTensor(specA_raw);
-    Tensor* tA_pad = runtime.createTensor(specA_pad);
-    Tensor* tB_pad = runtime.createTensor(specB_pad);
-    Tensor* tC_pad = runtime.createTensor(specC_pad);
-    Tensor* tC_out = runtime.createTensor(specC_out);
+    Tensor* tA_C4 = runtime.createTensor(specA_C4);
+    Tensor* tA_Coop = runtime.createTensor(specA_Coop);
+    Tensor* tB_Pad = runtime.createTensor(specB_Pad);
+    Tensor* tC_Pad = runtime.createTensor(specC_Pad);
+    Tensor* tC_Out = runtime.createTensor(specC_Out);
 
-    runtime.loadInput(*tA_raw, hostA_raw.data(), hostA_raw.size() * sizeof(float));
-    runtime.loadInput(*tB_pad, hostB_pad.data(), hostB_pad.size() * sizeof(float));
+    runtime.loadInput(*tA_C4, hostA_c4.data(), hostA_c4.size() * sizeof(float));
+    runtime.loadInput(*tB_Pad, hostB_pad.data(), hostB_pad.size() * sizeof(float));
 
-    struct PadPC {
-        uint32_t srcM;
-        uint32_t srcK;
-        uint32_t dstM;
-        uint32_t dstK;
-    } padPC{M, K, padM, padK};
+    struct TransformInPC {
+        uint32_t M;
+        uint32_t K;
+        uint32_t padM;
+        uint32_t padK;
+    } pc1{M, K, padM, padK};
 
-    std::vector<uint8_t> padPCData(sizeof(padPC));
-    std::memcpy(padPCData.data(), &padPC, sizeof(padPC));
+    std::vector<uint8_t> pc1Data(sizeof(pc1));
+    std::memcpy(pc1Data.data(), &pc1, sizeof(pc1));
 
-    ComputeOpSpec opPadSpec{
-        "linear_pad_input",
+    ComputeOpSpec op1Spec{
+        "ablock_c4_to_coop",
         "shaders/spv",
-        "pad_matrix",
-        {tA_raw},
-        {tA_pad},
-        {UP_DIV(padK, 16), UP_DIV(padM, 16), 1},
-        padPCData,
-        {16, 16, 1},
+        "c4_to_coop",
+        {tA_C4},
+        {tA_Coop},
+        {padK / 16, padM / 64, 1},
+        pc1Data,
+        {ctx.getSubgroupSize() * 4, 1, 1},
+        {
+            {3, 64},
+            {4, 16},
+        },
     };
 
     struct MatMulPC {
         uint32_t M;
         uint32_t N;
         uint32_t K;
-    } mmPC{padM, padN, padK};
+    } pc2{padM, padN, padK};
 
-    std::vector<uint8_t> mmPCData(sizeof(mmPC));
-    std::memcpy(mmPCData.data(), &mmPC, sizeof(mmPC));
+    std::vector<uint8_t> pc2Data(sizeof(pc2));
+    std::memcpy(pc2Data.data(), &pc2, sizeof(pc2));
 
-    ComputeOpSpec opMatMulSpec{
-        "linear_matmul",
+    ComputeOpSpec op2Spec{
+        "ablock_blinear_matmul",
         "shaders/spv",
-        "matmul_coop_linear_padded",
-        {tA_pad, tB_pad},
-        {tC_pad},
+        "matmul_coop_a_block_b_linear",
+        {tA_Coop, tB_Pad},
+        {tC_Pad},
         {padN / 64, padM / 64, 1},
-        mmPCData,
+        pc2Data,
         {ctx.getSubgroupSize(), 1, 1},
     };
 
@@ -387,30 +392,30 @@ RunResult runLinearPadded(const VkContext& ctx,
         uint32_t srcN;
         uint32_t dstM;
         uint32_t dstN;
-    } unpadPC{padM, padN, M, N};
+    } pc3{padM, padN, M, N};
 
-    std::vector<uint8_t> unpadPCData(sizeof(unpadPC));
-    std::memcpy(unpadPCData.data(), &unpadPC, sizeof(unpadPC));
+    std::vector<uint8_t> pc3Data(sizeof(pc3));
+    std::memcpy(pc3Data.data(), &pc3, sizeof(pc3));
 
-    ComputeOpSpec opUnpadSpec{
-        "linear_unpad_output",
+    ComputeOpSpec op3Spec{
+        "ablock_unpad_output",
         "shaders/spv",
         "unpad_matrix",
-        {tC_pad},
-        {tC_out},
+        {tC_Pad},
+        {tC_Out},
         {UP_DIV(N, 16), UP_DIV(M, 16), 1},
-        unpadPCData,
+        pc3Data,
         {16, 16, 1},
     };
 
-    ComputeOp* opPad = runtime.createOp(opPadSpec);
-    ComputeOp* opMatMul = runtime.createOp(opMatMulSpec);
-    ComputeOp* opUnpad = runtime.createOp(opUnpadSpec);
+    ComputeOp* op1 = runtime.createOp(op1Spec);
+    ComputeOp* op2 = runtime.createOp(op2Spec);
+    ComputeOp* op3 = runtime.createOp(op3Spec);
 
     runtime.beginRecord();
-    runtime.enqueue(opPad);
-    runtime.enqueue(opMatMul);
-    runtime.enqueue(opUnpad);
+    runtime.enqueue(op1);
+    runtime.enqueue(op2);
+    runtime.enqueue(op3);
     runtime.endRecord();
 
     runtime.inference();
@@ -425,17 +430,17 @@ RunResult runLinearPadded(const VkContext& ctx,
     result.gflops = (2.0 * static_cast<double>(M) * static_cast<double>(N) * static_cast<double>(K)) / (result.avgMs * 1e6);
 
     auto stats = runtime.getPerfStats();
-    result.preTransformMs = findOpTimeMs(stats, "linear_pad_input");
-    result.matmulMs = findOpTimeMs(stats, "linear_matmul");
-    result.postTransformMs = findOpTimeMs(stats, "linear_unpad_output");
+    result.preTransformMs = findOpTimeMs(stats, "ablock_c4_to_coop");
+    result.matmulMs = findOpTimeMs(stats, "ablock_blinear_matmul");
+    result.postTransformMs = findOpTimeMs(stats, "ablock_unpad_output");
 
-    size_t preBytes = tA_raw->size() + tA_pad->size();
-    size_t postBytes = tC_pad->size() + tC_out->size();
+    size_t preBytes = tA_C4->size() + tA_Coop->size();
+    size_t postBytes = tC_Pad->size() + tC_Out->size();
     result.preTransformBW = toGBps(preBytes, result.preTransformMs);
     result.postTransformBW = toGBps(postBytes, result.postTransformMs);
 
-    result.output.resize(tC_out->elementCount());
-    runtime.loadOutput(*tC_out, result.output.data(), result.output.size() * sizeof(float));
+    result.output.resize(tC_Out->elementCount());
+    runtime.loadOutput(*tC_Out, result.output.data(), result.output.size() * sizeof(float));
 
     std::cout << "\n[" << result.title << "]" << std::endl;
     runtime.showPerf();
@@ -509,7 +514,7 @@ int main(int argc, char** argv) {
         uint32_t M = 4000;
         uint32_t K = 4000;
         uint32_t N = 4000;
-        int iterations = 20;
+        int iterations = 10;
 
         if (argc > 1) M = static_cast<uint32_t>(std::atoi(argv[1]));
         if (argc > 2) K = static_cast<uint32_t>(std::atoi(argv[2]));
@@ -537,37 +542,37 @@ int main(int argc, char** argv) {
         std::cout << "Running baseline path..." << std::endl;
         RunResult baseline = runBaselineBlockLinear(ctx, hostA_raw, hostB_raw, M, N, K, padM, padN, padK, iterations);
 
-        std::cout << "Running non-blockLinear path..." << std::endl;
-        RunResult linear = runLinearPadded(ctx, hostA_raw, hostB_raw, M, N, K, padM, padN, padK, iterations);
+        std::cout << "Running A-block + B-linear path..." << std::endl;
+        RunResult ablockBlinear = runABlockBLinear(ctx, hostA_raw, hostB_raw, M, N, K, padM, padN, padK, iterations);
 
         std::cout << "Computing reference..." << std::endl;
         std::vector<float> ref = runReference(ctx, hostA_raw, hostB_raw, M, N, K);
 
         std::cout << "\nVerification:" << std::endl;
         bool okBaseline = verifyFloatResult(baseline.output.data(), ref.data(), ref.size(), 0.05f);
-        bool okLinear = verifyFloatResult(linear.output.data(), ref.data(), ref.size(), 0.05f);
+        bool okABlockBLinear = verifyFloatResult(ablockBlinear.output.data(), ref.data(), ref.size(), 0.05f);
 
-        DiffStats cross = compareArrays(baseline.output, linear.output);
+        DiffStats diffBaselineABlockBLinear = compareArrays(baseline.output, ablockBlinear.output);
+
+        auto printCase = [](const RunResult& r) {
+            std::cout << r.title << " total: " << r.avgMs << " ms, " << r.gflops << " GFLOPS" << std::endl;
+            std::cout << "  pre-transform: " << r.preTransformMs << " ms, BW " << r.preTransformBW << " GB/s" << std::endl;
+            std::cout << "  matmul:        " << r.matmulMs << " ms" << std::endl;
+            std::cout << "  post-transform:" << r.postTransformMs << " ms, BW " << r.postTransformBW << " GB/s" << std::endl;
+        };
 
         std::cout << "\n=== Comparison Summary ===" << std::endl;
-        std::cout << "Baseline total: " << baseline.avgMs << " ms, " << baseline.gflops << " GFLOPS" << std::endl;
-        std::cout << "  pre-transform: " << baseline.preTransformMs << " ms, BW " << baseline.preTransformBW << " GB/s" << std::endl;
-        std::cout << "  matmul:        " << baseline.matmulMs << " ms" << std::endl;
-        std::cout << "  post-transform:" << baseline.postTransformMs << " ms, BW " << baseline.postTransformBW << " GB/s" << std::endl;
+        printCase(baseline);
+        printCase(ablockBlinear);
 
-        std::cout << "Linear total:   " << linear.avgMs << " ms, " << linear.gflops << " GFLOPS" << std::endl;
-        std::cout << "  pre-transform: " << linear.preTransformMs << " ms, BW " << linear.preTransformBW << " GB/s" << std::endl;
-        std::cout << "  matmul:        " << linear.matmulMs << " ms" << std::endl;
-        std::cout << "  post-transform:" << linear.postTransformMs << " ms, BW " << linear.postTransformBW << " GB/s" << std::endl;
-
-        if (linear.avgMs > 0.0) {
-            std::cout << "Speedup (baseline/linear): " << (baseline.avgMs / linear.avgMs) << "x" << std::endl;
+        if (ablockBlinear.avgMs > 0.0) {
+            std::cout << "Speedup (baseline/ablock_blinear): " << (baseline.avgMs / ablockBlinear.avgMs) << "x" << std::endl;
         }
 
-        std::cout << "Output diff (baseline vs linear): maxAbs=" << cross.maxAbs
-                  << ", meanAbs=" << cross.meanAbs << std::endl;
+        std::cout << "Output diff (baseline vs ablock_blinear): maxAbs=" << diffBaselineABlockBLinear.maxAbs
+                  << ", meanAbs=" << diffBaselineABlockBLinear.meanAbs << std::endl;
 
-        if (!okBaseline || !okLinear) {
+        if (!okBaseline || !okABlockBLinear) {
             std::cerr << "Verification failed." << std::endl;
             return -2;
         }
