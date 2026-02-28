@@ -512,7 +512,7 @@ int main(int argc, char** argv) {
         bool useInt4 = true;
         uint32_t blockSize = 128;
         int iterations = 20;
-        uint32_t transLocalSizeX = 128;
+        uint32_t transLocalSizeX = 64;
 
         if (argc > 1) M = static_cast<uint32_t>(std::atoi(argv[1]));
         if (argc > 2) K = static_cast<uint32_t>(std::atoi(argv[2]));

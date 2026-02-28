@@ -34,6 +34,8 @@ layout(push_constant) uniform PushConsts {
 
 const uint SH_STRIDE = 17; // COOP_K + 1 to reduce shared bank conflicts on transpose reads.
 shared float16_t shTile[1088]; // COOP_N * SH_STRIDE = 64 * 17
+shared float16_t shScale[64];
+shared float16_t shOffset[64];
 
 void main() {
     const uint tileN = gl_WorkGroupID.x;
@@ -43,7 +45,29 @@ void main() {
 
     const uint tileElems = COOP_N * COOP_K;
     const uint totalVec = tileElems / 4;
-    const uint blocksPerRow = (pc.padK + pc.blockSize - 1) / pc.blockSize;
+    const uint safeBlockSize = max(pc.blockSize, 1u);
+    const uint blocksPerRow = (pc.padK + safeBlockSize - 1) / safeBlockSize;
+    const uint tileKBase = tileK * COOP_K;
+    const uint tileKLast = tileKBase + COOP_K - 1u;
+    const bool uniformBlock = (tileKBase / safeBlockSize) == (tileKLast / safeBlockSize);
+    const uint uniformBlk = tileKBase / safeBlockSize;
+
+    // Common path in practice (blockSize >= COOP_K and tile does not cross block boundary):
+    // preload one scale/offset per N row and reuse for all 16 K in this tile.
+    for (uint nInTile = tid; nInTile < COOP_N; nInTile += groupSize) {
+        const uint gn = tileN * COOP_N + nInTile;
+        float16_t s = 0.0hf;
+        float16_t z = 0.0hf;
+        if (uniformBlock && gn < pc.N) {
+            const uint scaleIdx = gn * blocksPerRow + uniformBlk;
+            s = Scale[scaleIdx];
+            z = Offset[scaleIdx];
+        }
+        shScale[nInTile] = s;
+        shOffset[nInTile] = z;
+    }
+
+    barrier();
 
     // Stage 1: each thread handles 4 contiguous K values for one N.
     const uint chunksPerN = COOP_K / 4;
@@ -67,18 +91,6 @@ void main() {
             const bool k2 = (gkBase + 2u) < pc.K;
             const bool k3 = (gkBase + 3u) < pc.K;
 
-            const uint blk0 = gkBase / pc.blockSize;
-            const uint blk3 = (gkBase + 3u) / pc.blockSize;
-            const bool sameBlock = (blk0 == blk3);
-
-            float16_t s = 0.0hf;
-            float16_t z = 0.0hf;
-            if (sameBlock && k0) {
-                const uint scaleIdx = gn * blocksPerRow + blk0;
-                s = Scale[scaleIdx];
-                z = Offset[scaleIdx];
-            }
-
             if (k0 || k1 || k2 || k3) {
                 const uint qLinear = gn * pc.padK + gkBase;
                 const uint byteIdx = qLinear >> 1;
@@ -90,45 +102,65 @@ void main() {
                 const uint raw2 = (uint(packed1) >> 4) & 0xFu;
                 const uint raw3 = uint(packed1) & 0xFu;
 
-                if (k0) {
-                    float16_t s0 = s;
-                    float16_t z0 = z;
-                    if (!sameBlock) {
-                        const uint scaleIdx = gn * blocksPerRow + (gkBase / pc.blockSize);
-                        s0 = Scale[scaleIdx];
-                        z0 = Offset[scaleIdx];
+                if (uniformBlock) {
+                    const float16_t s = shScale[nInTile];
+                    const float16_t z = shOffset[nInTile];
+                    if (k0) r0 = (float16_t(raw0) - 8.0hf) * s + z;
+                    if (k1) r1 = (float16_t(raw1) - 8.0hf) * s + z;
+                    if (k2) r2 = (float16_t(raw2) - 8.0hf) * s + z;
+                    if (k3) r3 = (float16_t(raw3) - 8.0hf) * s + z;
+                } else {
+                    const uint blk0 = gkBase / safeBlockSize;
+                    const uint blk3 = (gkBase + 3u) / safeBlockSize;
+                    const bool sameBlock = (blk0 == blk3);
+                    float16_t s = 0.0hf;
+                    float16_t z = 0.0hf;
+                    if (sameBlock && k0) {
+                        const uint scaleIdx = gn * blocksPerRow + blk0;
+                        s = Scale[scaleIdx];
+                        z = Offset[scaleIdx];
                     }
-                    r0 = (float16_t(raw0) - 8.0hf) * s0 + z0;
-                }
-                if (k1) {
-                    float16_t s1 = s;
-                    float16_t z1 = z;
-                    if (!sameBlock) {
-                        const uint scaleIdx = gn * blocksPerRow + ((gkBase + 1u) / pc.blockSize);
-                        s1 = Scale[scaleIdx];
-                        z1 = Offset[scaleIdx];
+
+                    if (k0) {
+                        float16_t s0 = s;
+                        float16_t z0 = z;
+                        if (!sameBlock) {
+                            const uint scaleIdx = gn * blocksPerRow + (gkBase / safeBlockSize);
+                            s0 = Scale[scaleIdx];
+                            z0 = Offset[scaleIdx];
+                        }
+                        r0 = (float16_t(raw0) - 8.0hf) * s0 + z0;
                     }
-                    r1 = (float16_t(raw1) - 8.0hf) * s1 + z1;
-                }
-                if (k2) {
-                    float16_t s2 = s;
-                    float16_t z2 = z;
-                    if (!sameBlock) {
-                        const uint scaleIdx = gn * blocksPerRow + ((gkBase + 2u) / pc.blockSize);
-                        s2 = Scale[scaleIdx];
-                        z2 = Offset[scaleIdx];
+                    if (k1) {
+                        float16_t s1 = s;
+                        float16_t z1 = z;
+                        if (!sameBlock) {
+                            const uint scaleIdx = gn * blocksPerRow + ((gkBase + 1u) / safeBlockSize);
+                            s1 = Scale[scaleIdx];
+                            z1 = Offset[scaleIdx];
+                        }
+                        r1 = (float16_t(raw1) - 8.0hf) * s1 + z1;
                     }
-                    r2 = (float16_t(raw2) - 8.0hf) * s2 + z2;
-                }
-                if (k3) {
-                    float16_t s3 = s;
-                    float16_t z3 = z;
-                    if (!sameBlock) {
-                        const uint scaleIdx = gn * blocksPerRow + ((gkBase + 3u) / pc.blockSize);
-                        s3 = Scale[scaleIdx];
-                        z3 = Offset[scaleIdx];
+                    if (k2) {
+                        float16_t s2 = s;
+                        float16_t z2 = z;
+                        if (!sameBlock) {
+                            const uint scaleIdx = gn * blocksPerRow + ((gkBase + 2u) / safeBlockSize);
+                            s2 = Scale[scaleIdx];
+                            z2 = Offset[scaleIdx];
+                        }
+                        r2 = (float16_t(raw2) - 8.0hf) * s2 + z2;
                     }
-                    r3 = (float16_t(raw3) - 8.0hf) * s3 + z3;
+                    if (k3) {
+                        float16_t s3 = s;
+                        float16_t z3 = z;
+                        if (!sameBlock) {
+                            const uint scaleIdx = gn * blocksPerRow + ((gkBase + 3u) / safeBlockSize);
+                            s3 = Scale[scaleIdx];
+                            z3 = Offset[scaleIdx];
+                        }
+                        r3 = (float16_t(raw3) - 8.0hf) * s3 + z3;
+                    }
                 }
             }
         }
