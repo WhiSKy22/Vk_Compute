@@ -1,0 +1,65 @@
+#version 450
+
+layout(local_size_x_id = 0, local_size_y_id = 1, local_size_z_id = 2) in;
+
+layout(binding = 0) readonly restrict buffer Src { float src[]; };
+layout(binding = 1) writeonly restrict buffer Dst { float dst[]; };
+
+layout(push_constant) uniform PushConstants {
+    uint rows;
+    uint cols;
+} pc;
+
+const uint TILE = 64;
+const uint BLOCK_ROWS = 4;
+
+shared float tileData[TILE][TILE + 1];
+
+void main() {
+    uint lx = gl_LocalInvocationID.x;
+    uint ly = gl_LocalInvocationID.y;
+
+    uint blockRow = gl_WorkGroupID.y * TILE;
+    uint blockCol = gl_WorkGroupID.x * TILE;
+
+    bool fullLoadTile = (blockRow + TILE <= pc.rows) && (blockCol + TILE <= pc.cols);
+
+    if (fullLoadTile) {
+        uint col = blockCol + lx;
+        for (uint j = 0; j < TILE; j += BLOCK_ROWS) {
+            uint row = blockRow + ly + j;
+            tileData[ly + j][lx] = src[row * pc.cols + col];
+        }
+    } else {
+        for (uint j = 0; j < TILE; j += BLOCK_ROWS) {
+            uint row = blockRow + ly + j;
+            uint col = blockCol + lx;
+            if (row < pc.rows && col < pc.cols) {
+                tileData[ly + j][lx] = src[row * pc.cols + col];
+            }
+        }
+    }
+
+    barrier();
+
+    uint transposedBlockRow = gl_WorkGroupID.x * TILE;
+    uint transposedBlockCol = gl_WorkGroupID.y * TILE;
+
+    bool fullStoreTile = (transposedBlockRow + TILE <= pc.cols) && (transposedBlockCol + TILE <= pc.rows);
+
+    if (fullStoreTile) {
+        uint col = transposedBlockCol + lx;
+        for (uint j = 0; j < TILE; j += BLOCK_ROWS) {
+            uint row = transposedBlockRow + ly + j;
+            dst[row * pc.rows + col] = tileData[lx][ly + j];
+        }
+    } else {
+        for (uint j = 0; j < TILE; j += BLOCK_ROWS) {
+            uint row = transposedBlockRow + ly + j;
+            uint col = transposedBlockCol + lx;
+            if (row < pc.cols && col < pc.rows) {
+                dst[row * pc.rows + col] = tileData[lx][ly + j];
+            }
+        }
+    }
+}
