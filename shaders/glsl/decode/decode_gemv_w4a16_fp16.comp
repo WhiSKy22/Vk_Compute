@@ -1,0 +1,82 @@
+#version 450
+#extension GL_EXT_shader_16bit_storage : require
+#extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
+#extension GL_KHR_shader_subgroup_basic : require
+#extension GL_KHR_shader_subgroup_arithmetic : require
+
+layout(local_size_x_id = 0, local_size_y_id = 1, local_size_z_id = 2) in;
+
+layout(std430, binding = 0) readonly buffer ActivationBuffer {
+    f16vec4 X4[];
+};
+
+layout(std430, binding = 1) readonly buffer WeightBuffer {
+    int Wp[];
+};
+
+layout(std430, binding = 2) readonly buffer MetaBuffer {
+    uint Meta[];
+};
+
+layout(std430, binding = 3) writeonly buffer OutputBuffer {
+    float16_t Y[];
+};
+
+layout(push_constant) uniform PushConstants {
+    uint K;
+    uint blockSize;
+    uint Kblocks;
+} pc;
+
+void main() {
+    uint row = gl_WorkGroupID.x;
+    uint lane = gl_LocalInvocationID.x;
+    uint stride = gl_SubgroupSize;
+
+    uint K8 = pc.K >> 3;
+    uint block8 = pc.blockSize >> 3;
+
+    uint baseW = row * K8;
+    uint baseM = row * pc.Kblocks;
+
+    float sum = 0.0;
+
+    for (uint idx = lane; idx < K8; idx += stride) {
+        uint kb = idx / block8;
+        vec2 so = unpackFloat2x16(Meta[baseM + kb]);
+        float scale = so.x;
+        float offset = so.y;
+
+        int packedW = Wp[baseW + idx];
+
+        vec4 w0 = vec4(
+            float(bitfieldExtract(packedW, 0, 4)),
+            float(bitfieldExtract(packedW, 4, 4)),
+            float(bitfieldExtract(packedW, 8, 4)),
+            float(bitfieldExtract(packedW, 12, 4)));
+        vec4 w1 = vec4(
+            float(bitfieldExtract(packedW, 16, 4)),
+            float(bitfieldExtract(packedW, 20, 4)),
+            float(bitfieldExtract(packedW, 24, 4)),
+            float(bitfieldExtract(packedW, 28, 4)));
+
+        w0 = w0 * scale + vec4(offset);
+        w1 = w1 * scale + vec4(offset);
+
+        uint xBase = idx << 1;
+        f16vec4 xh0 = X4[xBase];
+        f16vec4 xh1 = X4[xBase + 1u];
+
+        vec4 x0 = vec4(float(xh0.x), float(xh0.y), float(xh0.z), float(xh0.w));
+        vec4 x1 = vec4(float(xh1.x), float(xh1.y), float(xh1.z), float(xh1.w));
+
+        sum += dot(w0, x0) + dot(w1, x1);
+    }
+
+    sum = subgroupAdd(sum);
+
+    if (gl_SubgroupInvocationID == 0u) {
+        Y[row] = float16_t(sum);
+    }
+}
+
