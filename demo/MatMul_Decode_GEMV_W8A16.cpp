@@ -1,0 +1,386 @@
+#include "Vk_Compute/Runtime.hpp"
+#include "Vk_Compute/Util.hpp"
+#include "Vk_Compute/VkContext.hpp"
+
+#include <algorithm>
+#include <cstdint>
+#include <cstring>
+#include <iomanip>
+#include <iostream>
+#include <stdexcept>
+#include <string>
+#include <vector>
+
+using namespace vkcompute;
+
+namespace {
+
+constexpr uint32_t kDefaultN = 4096;
+constexpr uint32_t kDefaultK = 11008;
+constexpr uint32_t kDefaultBlockSize = 128;
+constexpr uint32_t kDefaultIterations = 50;
+constexpr uint32_t kDefaultWarmup = 5;
+
+struct Options {
+    uint32_t N{kDefaultN};
+    uint32_t K{kDefaultK};
+    uint32_t blockSize{kDefaultBlockSize};
+    uint32_t iterations{kDefaultIterations};
+    uint32_t warmup{kDefaultWarmup};
+    bool verify{false};
+};
+
+uint32_t parseU32NonZero(const char* arg, const char* name) {
+    try {
+        size_t consumed = 0;
+        unsigned long parsed = std::stoul(arg, &consumed, 10);
+        if (consumed != std::strlen(arg) || parsed == 0 || parsed > UINT32_MAX) {
+            throw std::runtime_error("");
+        }
+        return static_cast<uint32_t>(parsed);
+    } catch (...) {
+        throw std::runtime_error(std::string("Invalid ") + name + ": " + arg);
+    }
+}
+
+bool parseBool01(const char* arg, const char* name) {
+    try {
+        size_t consumed = 0;
+        unsigned long parsed = std::stoul(arg, &consumed, 10);
+        if (consumed != std::strlen(arg) || parsed > 1) {
+            throw std::runtime_error("");
+        }
+        return parsed != 0;
+    } catch (...) {
+        throw std::runtime_error(std::string("Invalid ") + name + ": " + arg + " (expected 0 or 1)");
+    }
+}
+
+Options parseOptions(int argc, char** argv) {
+    Options options;
+    if (argc == 1) {
+        return options;
+    }
+
+    if (argc < 4 || argc > 7) {
+        throw std::runtime_error(
+            "Usage: ./MatMul_Decode_GEMV_W8A16 [N K blockSize [iters] [warmup] [verify]]");
+    }
+
+    options.N = parseU32NonZero(argv[1], "N");
+    options.K = parseU32NonZero(argv[2], "K");
+    options.blockSize = parseU32NonZero(argv[3], "blockSize");
+
+    if (argc >= 5) {
+        options.iterations = parseU32NonZero(argv[4], "iters");
+    }
+    if (argc >= 6) {
+        options.warmup = parseU32NonZero(argv[5], "warmup");
+    }
+    if (argc >= 7) {
+        options.verify = parseBool01(argv[6], "verify");
+    }
+
+    return options;
+}
+
+double toBandwidthGBs(uint64_t bytes, double avgTimeMs) {
+    const double seconds = avgTimeMs / 1000.0;
+    return static_cast<double>(bytes) / (1024.0 * 1024.0 * 1024.0) / seconds;
+}
+
+double fetchLastOpMs(Runtime& runtime, const std::string& expectedOpName) {
+    auto stats = runtime.getPerfStats();
+    if (stats.empty()) {
+        throw std::runtime_error("No GPU perf stats collected.");
+    }
+    for (const auto& stat : stats) {
+        if (stat.name == expectedOpName) {
+            return stat.durationMs;
+        }
+    }
+    return stats.front().durationMs;
+}
+
+uint16_t floatToHalf(float value) {
+    uint32_t bits;
+    std::memcpy(&bits, &value, sizeof(bits));
+    uint32_t sign = (bits >> 31) & 0x1u;
+    uint32_t exponent = (bits >> 23) & 0xFFu;
+    uint32_t mantissa = bits & 0x7FFFFFu;
+
+    uint16_t sign16 = static_cast<uint16_t>(sign << 15);
+    if (exponent == 255) {
+        uint16_t exp16 = 0x1Fu;
+        uint16_t mant16 = mantissa ? static_cast<uint16_t>((mantissa >> 13) | 0x200) : 0;
+        return sign16 | static_cast<uint16_t>(exp16 << 10) | mant16;
+    }
+
+    int32_t newExp = static_cast<int32_t>(exponent) - 127 + 15;
+    if (newExp >= 31) {
+        return sign16 | 0x7C00u;
+    }
+    if (newExp <= 0) {
+        if (newExp < -10) {
+            return sign16;
+        }
+        mantissa |= 0x800000u;
+        int32_t shift = 14 - newExp;
+        uint16_t mant16 = static_cast<uint16_t>(mantissa >> shift);
+        if ((mantissa >> (shift - 1)) & 0x1u) {
+            mant16 = static_cast<uint16_t>(mant16 + 1);
+        }
+        return sign16 | mant16;
+    }
+    uint16_t exp16 = static_cast<uint16_t>(newExp);
+    uint16_t mant16 = static_cast<uint16_t>(mantissa >> 13);
+    if (mantissa & 0x00001000u) {
+        mant16 = static_cast<uint16_t>(mant16 + 1);
+        if (mant16 == 0x400) {
+            mant16 = 0;
+            exp16 = static_cast<uint16_t>(exp16 + 1);
+            if (exp16 == 31) {
+                return sign16 | 0x7C00u;
+            }
+        }
+    }
+    return sign16 | static_cast<uint16_t>(exp16 << 10) | mant16;
+}
+
+float halfToFloat(uint16_t value) {
+    uint32_t sign = (value >> 15) & 0x1u;
+    uint32_t exponent = (value >> 10) & 0x1Fu;
+    uint32_t mantissa = value & 0x3FFu;
+    uint32_t bits;
+    if (exponent == 0) {
+        if (mantissa == 0) {
+            bits = sign << 31;
+        } else {
+            while ((mantissa & 0x400u) == 0) {
+                mantissa <<= 1;
+                exponent--;
+            }
+            mantissa &= 0x3FFu;
+            uint32_t exp32 = 127 - 15 - exponent;
+            bits = (sign << 31) | (exp32 << 23) | (mantissa << 13);
+        }
+    } else if (exponent == 0x1F) {
+        bits = (sign << 31) | 0x7F800000u | (mantissa << 13);
+    } else {
+        uint32_t exp32 = exponent - 15 + 127;
+        bits = (sign << 31) | (exp32 << 23) | (mantissa << 13);
+    }
+    float result;
+    std::memcpy(&result, &bits, sizeof(result));
+    return result;
+}
+
+uint32_t packScaleOffset(float scale, float offset) {
+    uint32_t lo = static_cast<uint32_t>(floatToHalf(scale));
+    uint32_t hi = static_cast<uint32_t>(floatToHalf(offset));
+    return (hi << 16) | lo;
+}
+
+void unpackScaleOffset(uint32_t packed, float& scale, float& offset) {
+    uint16_t scaleHalf = static_cast<uint16_t>(packed & 0xFFFFu);
+    uint16_t offsetHalf = static_cast<uint16_t>((packed >> 16) & 0xFFFFu);
+    scale = halfToFloat(scaleHalf);
+    offset = halfToFloat(offsetHalf);
+}
+
+void fillActivation(std::vector<float>& xFloat, std::vector<uint16_t>& xHalf, uint32_t K) {
+    xFloat.assign(K, 0.0f);
+    xHalf.assign(K, 0);
+    for (uint32_t i = 0; i < K; ++i) {
+        int v = static_cast<int>(i % 13) - 6;
+        float f = static_cast<float>(v) / 7.0f;
+        xFloat[i] = f;
+        xHalf[i] = floatToHalf(f);
+    }
+}
+
+void fillWeights(std::vector<int8_t>& wq, uint32_t N, uint32_t K) {
+    wq.resize(static_cast<size_t>(N) * static_cast<size_t>(K));
+    for (uint32_t n = 0; n < N; ++n) {
+        size_t base = static_cast<size_t>(n) * static_cast<size_t>(K);
+        for (uint32_t k = 0; k < K; ++k) {
+            uint32_t s = (n + 1u) * 1664525u + (k + 1u) * 1013904223u;
+            int32_t v = static_cast<int32_t>((s >> 16) & 0xFFu) - 128;
+            if (v < -127) v = -127;
+            if (v > 127) v = 127;
+            wq[base + k] = static_cast<int8_t>(v);
+        }
+    }
+}
+
+void fillMeta(std::vector<uint32_t>& metaPacked, uint32_t N, uint32_t Kblocks) {
+    metaPacked.resize(static_cast<size_t>(N) * static_cast<size_t>(Kblocks));
+    for (uint32_t n = 0; n < N; ++n) {
+        size_t base = static_cast<size_t>(n) * static_cast<size_t>(Kblocks);
+        for (uint32_t kb = 0; kb < Kblocks; ++kb) {
+            uint32_t s = (n + 17u) * 2246822519u + (kb + 23u) * 3266489917u;
+            float u0 = static_cast<float>((s >> 8) & 0xFFFFu) / 65535.0f;
+            float u1 = static_cast<float>((s >> 24) & 0xFFu) / 255.0f;
+            float scale = 0.015f + u0 * 0.035f;
+            float offset = -0.12f + u1 * 0.24f;
+            metaPacked[base + kb] = packScaleOffset(scale, offset);
+        }
+    }
+}
+
+struct PushConstants {
+    uint32_t K;
+    uint32_t blockSize;
+    uint32_t Kblocks;
+};
+
+} // namespace
+
+int main(int argc, char** argv) {
+    try {
+        Options options = parseOptions(argc, argv);
+        if (!(options.blockSize == 32 || options.blockSize == 64 || options.blockSize == 128)) {
+            throw std::runtime_error("blockSize must be one of 32/64/128.");
+        }
+        if (options.K % options.blockSize != 0) {
+            throw std::runtime_error("K must be divisible by blockSize.");
+        }
+
+        VkContext ctx(false);
+        std::cout << "FP16 support: " << (ctx.supportsFP16() ? "Yes" : "No") << std::endl;
+        std::cout << "INT8 support: " << (ctx.supportsInt8() ? "Yes" : "No") << std::endl;
+        std::cout << "Subgroup Size: " << ctx.getSubgroupSize() << std::endl;
+
+        Runtime runtime(ctx);
+        runtime.setPrecision(Precision::FP16);
+        runtime.enableTimeProfile(true);
+
+        uint32_t subgroupSize = ctx.getSubgroupSize();
+        if (subgroupSize == 0) subgroupSize = 64;
+
+        uint32_t N = options.N;
+        uint32_t K = options.K;
+        uint32_t blockSize = options.blockSize;
+        uint32_t Kblocks = K / blockSize;
+
+        std::cout << "W8A16 GEMV: Y[N] = dequant(Wq[N,K]) * X[K] (FP16)" << std::endl;
+        std::cout << "N=" << N << " K=" << K << " blockSize=" << blockSize
+                  << " Kblocks=" << Kblocks << std::endl;
+        std::cout << "Warmup=" << options.warmup << " Iterations=" << options.iterations
+                  << " Verify=" << (options.verify ? "1" : "0") << std::endl;
+
+        TensorSpec xSpec{"X", TensorScalarType::Float32, {K}, TensorUsage::Input};
+        TensorSpec wqSpec{"Wq", TensorScalarType::Int8, {N, K}, TensorUsage::Input};
+        TensorSpec metaSpec{"Meta", TensorScalarType::Int32, {N, Kblocks}, TensorUsage::Input};
+        TensorSpec ySpec{"Y", TensorScalarType::Float32, {N}, TensorUsage::Output};
+
+        Tensor* X = runtime.createTensor(xSpec);
+        Tensor* Wq = runtime.createTensor(wqSpec);
+        Tensor* Meta = runtime.createTensor(metaSpec);
+        Tensor* Y = runtime.createTensor(ySpec);
+
+        std::vector<float> hostX;
+        std::vector<uint16_t> hostXHalf;
+        fillActivation(hostX, hostXHalf, K);
+        runtime.loadInput(*X, hostXHalf.data(), hostXHalf.size() * sizeof(uint16_t));
+
+        std::vector<int8_t> hostWq;
+        fillWeights(hostWq, N, K);
+        runtime.loadInput(*Wq, hostWq.data(), hostWq.size() * sizeof(int8_t));
+
+        std::vector<uint32_t> hostMetaPacked;
+        fillMeta(hostMetaPacked, N, Kblocks);
+        runtime.loadInput(*Meta, hostMetaPacked.data(), hostMetaPacked.size() * sizeof(uint32_t));
+
+        PushConstants pc{K, blockSize, Kblocks};
+        std::vector<uint8_t> pcData(sizeof(PushConstants));
+        std::memcpy(pcData.data(), &pc, sizeof(PushConstants));
+
+        ComputeOpSpec gemvSpec{
+            "Decode_GEMV_W8A16",
+            "shaders/spv",
+            "decode_gemv_w8a16",
+            {X, Wq, Meta},
+            {Y},
+            {N, 1, 1},
+            pcData,
+            {subgroupSize, 1, 1}};
+        ComputeOp* gemv = runtime.createOp(gemvSpec);
+
+        runtime.beginRecord();
+        runtime.enqueue(gemv);
+        runtime.endRecord();
+
+        for (uint32_t i = 0; i < options.warmup; ++i) {
+            runtime.inference();
+        }
+
+        double totalMs = 0.0;
+        for (uint32_t i = 0; i < options.iterations; ++i) {
+            runtime.inference();
+            totalMs += fetchLastOpMs(runtime, gemv->spec().name);
+        }
+
+        double avgMs = totalMs / static_cast<double>(options.iterations);
+        uint64_t weightBytes = static_cast<uint64_t>(N) * static_cast<uint64_t>(K) * 1ull;
+        uint64_t metaBytes = static_cast<uint64_t>(N) * static_cast<uint64_t>(Kblocks) * 4ull;
+        uint64_t activationBytes = static_cast<uint64_t>(K) * 2ull;
+        uint64_t outputBytes = static_cast<uint64_t>(N) * 2ull;
+        uint64_t idealTotalBytes = weightBytes + metaBytes + activationBytes + outputBytes;
+
+        double bwWeightOnly = toBandwidthGBs(weightBytes, avgMs);
+        double bwWeightMeta = toBandwidthGBs(weightBytes + metaBytes, avgMs);
+        double bwIdealTotal = toBandwidthGBs(idealTotalBytes, avgMs);
+        double gflops = (2.0 * static_cast<double>(N) * static_cast<double>(K)) / (avgMs * 1e6);
+
+        std::cout << std::fixed << std::setprecision(3);
+        std::cout << "Avg GPU time: " << avgMs << " ms" << std::endl;
+        std::cout << std::setprecision(2);
+        std::cout << "BW (weight-only): " << bwWeightOnly << " GB/s" << std::endl;
+        std::cout << "BW (W+meta):      " << bwWeightMeta << " GB/s" << std::endl;
+        std::cout << "BW (ideal-total): " << bwIdealTotal << " GB/s" << std::endl;
+        std::cout << "Compute: " << gflops << " GFLOPS" << std::endl;
+
+        std::vector<float> out(N);
+        runtime.loadOutput(*Y, out.data(), out.size() * sizeof(float));
+        std::cout << "First 8 outputs: ";
+        for (uint32_t i = 0; i < std::min<uint32_t>(8u, N); ++i) {
+            std::cout << out[i] << " ";
+        }
+        std::cout << std::endl;
+
+        if (options.verify) {
+            std::cout << "Running full CPU verify (this may take a while)..." << std::endl;
+            std::vector<float> ref(N, 0.0f);
+
+            for (uint32_t n = 0; n < N; ++n) {
+                float sum = 0.0f;
+                size_t wBase = static_cast<size_t>(n) * static_cast<size_t>(K);
+                size_t mBase = static_cast<size_t>(n) * static_cast<size_t>(Kblocks);
+
+                for (uint32_t kb = 0; kb < Kblocks; ++kb) {
+                    float scale = 0.0f;
+                    float offset = 0.0f;
+                    unpackScaleOffset(hostMetaPacked[mBase + kb], scale, offset);
+                    uint32_t kBase = kb * blockSize;
+
+                    for (uint32_t i = 0; i < blockSize; ++i) {
+                        uint32_t kIdx = kBase + i;
+                        float w = static_cast<float>(hostWq[wBase + kIdx]) * scale + offset;
+                        sum += w * hostX[kIdx];
+                    }
+                }
+
+                ref[n] = sum;
+            }
+
+            verifyFloatResult(out.data(), ref.data(), ref.size(), 0.15f, true);
+        }
+
+    } catch (const std::exception& e) {
+        std::cerr << "Error: " << e.what() << std::endl;
+        return -1;
+    }
+    return 0;
+}
+

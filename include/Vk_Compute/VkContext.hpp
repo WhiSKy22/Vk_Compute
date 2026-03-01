@@ -21,6 +21,7 @@ public:
     VkCommandPool commandPool() const { return commandPool_; }
     VkDescriptorPool descriptorPool() const { return descriptorPool_; }
     bool supportsFP16() const { return supportsFP16_; }
+    bool supportsInt8() const { return supportsInt8_; }
     bool supportsCoopMat() const { return supportsCoopMat_; }
     uint32_t getSubgroupSize() const;
     float getTimestampPeriod() const { return timestampPeriod_; }
@@ -43,6 +44,7 @@ private:
     void pickPhysicalDevice();
     void createDevice();
     void checkFP16Support(VkPhysicalDevice device);
+    void checkInt8Support(VkPhysicalDevice device);
     void checkCoopMatSupport(VkPhysicalDevice device);
     VkPhysicalDevice physicalDevice_{VK_NULL_HANDLE};
     VkDevice device_{VK_NULL_HANDLE};
@@ -54,12 +56,15 @@ private:
 private:
     bool supportsFP16_{false};
     bool fp16ViaKHR_{false};
+    bool supportsInt8_{false};
+    bool int8ViaKHR_{false};
     // Store feature structs as members to ensure lifetime during device creation
     VkPhysicalDeviceVulkan11Features enabledVulkan11Features_{};
     VkPhysicalDeviceVulkan12Features enabledVulkan12Features_{};
     // KHR fallback features
     VkPhysicalDeviceShaderFloat16Int8Features enabledShaderFloat16Int8Features_{};
     VkPhysicalDevice16BitStorageFeatures enabled16BitStorageFeatures_{};
+    VkPhysicalDevice8BitStorageFeatures enabled8BitStorageFeatures_{};
 
 // CoopMat
 private:

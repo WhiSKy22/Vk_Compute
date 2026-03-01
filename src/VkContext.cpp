@@ -294,6 +294,65 @@ void VkContext::checkFP16Support(VkPhysicalDevice device) {
     return;
 }
 
+void VkContext::checkInt8Support(VkPhysicalDevice device) {
+    supportsInt8_ = false;
+    int8ViaKHR_ = false;
+
+    auto getFeatures2 = loadGetPhysicalDeviceFeatures2(instance_);
+    if (!getFeatures2) return;
+
+    // 1. Try Vulkan 1.2 Core approach
+    {
+        VkPhysicalDeviceVulkan12Features vk12 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES};
+        VkPhysicalDeviceFeatures2 features2{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2};
+        features2.pNext = &vk12;
+
+        getFeatures2(device, &features2);
+
+        if (vk12.shaderInt8 == VK_TRUE && vk12.storageBuffer8BitAccess == VK_TRUE) {
+            supportsInt8_ = true;
+            return;
+        }
+    }
+
+    // 2. Try KHR Extension approach
+    {
+        uint32_t extCount = 0;
+        vkEnumerateDeviceExtensionProperties(device, nullptr, &extCount, nullptr);
+        std::vector<VkExtensionProperties> availableExts(extCount);
+        vkEnumerateDeviceExtensionProperties(device, nullptr, &extCount, availableExts.data());
+
+        auto hasExt = [&](const char* name) {
+            return std::any_of(availableExts.begin(), availableExts.end(),
+                               [&](const VkExtensionProperties& ext) {
+                                   return std::strcmp(ext.extensionName, name) == 0;
+                               });
+        };
+
+        if (!hasExt(VK_KHR_SHADER_FLOAT16_INT8_EXTENSION_NAME) ||
+            !hasExt(VK_KHR_8BIT_STORAGE_EXTENSION_NAME)) {
+            return;
+        }
+
+        VkPhysicalDeviceShaderFloat16Int8Features khrInt8 = {
+            VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_FLOAT16_INT8_FEATURES};
+        VkPhysicalDevice8BitStorageFeatures khrStorage = {
+            VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_8BIT_STORAGE_FEATURES};
+        khrInt8.pNext = &khrStorage;
+
+        VkPhysicalDeviceFeatures2 features2{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2};
+        features2.pNext = &khrInt8;
+
+        getFeatures2(device, &features2);
+
+        if (khrInt8.shaderInt8 == VK_TRUE && khrStorage.storageBuffer8BitAccess == VK_TRUE) {
+            int8ViaKHR_ = true;
+            supportsInt8_ = true;
+            return;
+        }
+    }
+}
+
 void VkContext::checkCoopMatSupport(VkPhysicalDevice device) {
     supportsCoopMat_ = false;
     
@@ -373,6 +432,7 @@ void VkContext::pickPhysicalDevice() {
 
             querySubgroupProperties(dev);
             checkFP16Support(dev);
+            checkInt8Support(dev);
             checkCoopMatSupport(dev);
             return;
         }
@@ -390,45 +450,79 @@ void VkContext::createDevice() {
     std::vector<const char*> deviceExtensions;
     void* pNextChain = nullptr;
 
+    auto addExt = [&](const char* ext) {
+        if (std::find(deviceExtensions.begin(), deviceExtensions.end(), ext) == deviceExtensions.end()) {
+            deviceExtensions.push_back(ext);
+        }
+    };
+
     // Reset all feature structs
     enabledVulkan11Features_ = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_FEATURES};
     enabledVulkan12Features_ = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES};
     enabledShaderFloat16Int8Features_ = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_FLOAT16_INT8_FEATURES};
     enabled16BitStorageFeatures_ = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_16BIT_STORAGE_FEATURES};
+    enabled8BitStorageFeatures_ = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_8BIT_STORAGE_FEATURES};
     enabledCoopMatFeatures_ = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_COOPERATIVE_MATRIX_FEATURES_KHR};
 
     // --- Configure FP16 ---
     if (supportsFP16_) {
         if (fp16ViaKHR_) {
-            deviceExtensions.push_back(VK_KHR_SHADER_FLOAT16_INT8_EXTENSION_NAME);
-            deviceExtensions.push_back(VK_KHR_16BIT_STORAGE_EXTENSION_NAME);
+            addExt(VK_KHR_SHADER_FLOAT16_INT8_EXTENSION_NAME);
+            addExt(VK_KHR_16BIT_STORAGE_EXTENSION_NAME);
 
             enabledShaderFloat16Int8Features_.shaderFloat16 = VK_TRUE;
             enabled16BitStorageFeatures_.storageBuffer16BitAccess = VK_TRUE;
-
-            // Chain KHR structs
-            enabledShaderFloat16Int8Features_.pNext = pNextChain;
-            pNextChain = &enabledShaderFloat16Int8Features_;
-            
-            enabled16BitStorageFeatures_.pNext = pNextChain;
-            pNextChain = &enabled16BitStorageFeatures_;
         } else {
             // Core 1.2
             enabledVulkan12Features_.shaderFloat16 = VK_TRUE;
             enabledVulkan11Features_.storageBuffer16BitAccess = VK_TRUE;
-
-            // Chain Core structs
-            enabledVulkan12Features_.pNext = pNextChain;
-            pNextChain = &enabledVulkan12Features_;
-
-            enabledVulkan11Features_.pNext = pNextChain;
-            pNextChain = &enabledVulkan11Features_;
         }
+    }
+
+    // --- Configure INT8 ---
+    if (supportsInt8_) {
+        if (int8ViaKHR_) {
+            addExt(VK_KHR_SHADER_FLOAT16_INT8_EXTENSION_NAME);
+            addExt(VK_KHR_8BIT_STORAGE_EXTENSION_NAME);
+
+            enabledShaderFloat16Int8Features_.shaderInt8 = VK_TRUE;
+            enabled8BitStorageFeatures_.storageBuffer8BitAccess = VK_TRUE;
+        } else {
+            enabledVulkan12Features_.shaderInt8 = VK_TRUE;
+            enabledVulkan12Features_.storageBuffer8BitAccess = VK_TRUE;
+        }
+    }
+
+    // Chain Core structs (if needed)
+    bool needCore12 = (supportsFP16_ && !fp16ViaKHR_) || (supportsInt8_ && !int8ViaKHR_);
+    bool needCore11 = (supportsFP16_ && !fp16ViaKHR_);
+    if (needCore12) {
+        enabledVulkan12Features_.pNext = pNextChain;
+        pNextChain = &enabledVulkan12Features_;
+    }
+    if (needCore11) {
+        enabledVulkan11Features_.pNext = pNextChain;
+        pNextChain = &enabledVulkan11Features_;
+    }
+
+    // Chain KHR structs (if needed)
+    bool needKhrFloat16Int8 = (supportsFP16_ && fp16ViaKHR_) || (supportsInt8_ && int8ViaKHR_);
+    if (needKhrFloat16Int8) {
+        enabledShaderFloat16Int8Features_.pNext = pNextChain;
+        pNextChain = &enabledShaderFloat16Int8Features_;
+    }
+    if (supportsFP16_ && fp16ViaKHR_) {
+        enabled16BitStorageFeatures_.pNext = pNextChain;
+        pNextChain = &enabled16BitStorageFeatures_;
+    }
+    if (supportsInt8_ && int8ViaKHR_) {
+        enabled8BitStorageFeatures_.pNext = pNextChain;
+        pNextChain = &enabled8BitStorageFeatures_;
     }
 
     // --- Configure CoopMat ---
     if (supportsCoopMat_) {
-        deviceExtensions.push_back(VK_KHR_COOPERATIVE_MATRIX_EXTENSION_NAME);
+        addExt(VK_KHR_COOPERATIVE_MATRIX_EXTENSION_NAME);
         enabledCoopMatFeatures_.cooperativeMatrix = VK_TRUE;
 
         enabledCoopMatFeatures_.pNext = pNextChain;
