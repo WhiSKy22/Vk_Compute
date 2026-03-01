@@ -213,6 +213,37 @@ void fillWeights(std::vector<int8_t>& wq, uint32_t N, uint32_t K) {
     }
 }
 
+int32_t packInt8x4(int8_t v0, int8_t v1, int8_t v2, int8_t v3) {
+    uint32_t packed = static_cast<uint32_t>(static_cast<uint8_t>(v0)) |
+        (static_cast<uint32_t>(static_cast<uint8_t>(v1)) << 8) |
+        (static_cast<uint32_t>(static_cast<uint8_t>(v2)) << 16) |
+        (static_cast<uint32_t>(static_cast<uint8_t>(v3)) << 24);
+    int32_t out = 0;
+    std::memcpy(&out, &packed, sizeof(out));
+    return out;
+}
+
+void packWeights4(std::vector<int32_t>& wp, const std::vector<int8_t>& wq, uint32_t N, uint32_t K) {
+    if ((K % 4u) != 0u) {
+        throw std::runtime_error("K must be divisible by 4 for int8x4 packing.");
+    }
+    uint32_t K4 = K / 4u;
+    wp.resize(static_cast<size_t>(N) * static_cast<size_t>(K4));
+
+    for (uint32_t n = 0; n < N; ++n) {
+        size_t srcBase = static_cast<size_t>(n) * static_cast<size_t>(K);
+        size_t dstBase = static_cast<size_t>(n) * static_cast<size_t>(K4);
+        for (uint32_t k4 = 0; k4 < K4; ++k4) {
+            uint32_t k = k4 * 4u;
+            int8_t v0 = wq[srcBase + k + 0];
+            int8_t v1 = wq[srcBase + k + 1];
+            int8_t v2 = wq[srcBase + k + 2];
+            int8_t v3 = wq[srcBase + k + 3];
+            wp[dstBase + k4] = packInt8x4(v0, v1, v2, v3);
+        }
+    }
+}
+
 void fillMeta(std::vector<uint32_t>& metaPacked, uint32_t N, uint32_t Kblocks) {
     metaPacked.resize(static_cast<size_t>(N) * static_cast<size_t>(Kblocks));
     for (uint32_t n = 0; n < N; ++n) {
@@ -245,6 +276,9 @@ int main(int argc, char** argv) {
         if (options.K % options.blockSize != 0) {
             throw std::runtime_error("K must be divisible by blockSize.");
         }
+        if (options.K % 4u != 0u) {
+            throw std::runtime_error("K must be divisible by 4.");
+        }
 
         VkContext ctx(false);
         std::cout << "FP16 support: " << (ctx.supportsFP16() ? "Yes" : "No") << std::endl;
@@ -262,15 +296,16 @@ int main(int argc, char** argv) {
         uint32_t K = options.K;
         uint32_t blockSize = options.blockSize;
         uint32_t Kblocks = K / blockSize;
+        uint32_t K4 = K / 4u;
 
         std::cout << "W8A16 GEMV: Y[N] = dequant(Wq[N,K]) * X[K] (FP16)" << std::endl;
         std::cout << "N=" << N << " K=" << K << " blockSize=" << blockSize
-                  << " Kblocks=" << Kblocks << std::endl;
+                  << " Kblocks=" << Kblocks << " (Wq packed int8x4)" << std::endl;
         std::cout << "Warmup=" << options.warmup << " Iterations=" << options.iterations
                   << " Verify=" << (options.verify ? "1" : "0") << std::endl;
 
         TensorSpec xSpec{"X", TensorScalarType::Float32, {K}, TensorUsage::Input};
-        TensorSpec wqSpec{"Wq", TensorScalarType::Int8, {N, K}, TensorUsage::Input};
+        TensorSpec wqSpec{"Wq", TensorScalarType::Int32, {N, K4}, TensorUsage::Input};
         TensorSpec metaSpec{"Meta", TensorScalarType::Int32, {N, Kblocks}, TensorUsage::Input};
         TensorSpec ySpec{"Y", TensorScalarType::Float32, {N}, TensorUsage::Output};
 
@@ -286,7 +321,9 @@ int main(int argc, char** argv) {
 
         std::vector<int8_t> hostWq;
         fillWeights(hostWq, N, K);
-        runtime.loadInput(*Wq, hostWq.data(), hostWq.size() * sizeof(int8_t));
+        std::vector<int32_t> hostWp;
+        packWeights4(hostWp, hostWq, N, K);
+        runtime.loadInput(*Wq, hostWp.data(), hostWp.size() * sizeof(int32_t));
 
         std::vector<uint32_t> hostMetaPacked;
         fillMeta(hostMetaPacked, N, Kblocks);
@@ -383,4 +420,3 @@ int main(int argc, char** argv) {
     }
     return 0;
 }
-

@@ -1,20 +1,17 @@
 #version 450
-#extension GL_EXT_shader_8bit_storage : require
-#extension GL_EXT_shader_explicit_arithmetic_types_int8 : require
 #extension GL_EXT_shader_16bit_storage : require
 #extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
 #extension GL_KHR_shader_subgroup_basic : require
-#extension GL_KHR_shader_subgroup_shuffle : require
 #extension GL_KHR_shader_subgroup_arithmetic : require
 
 layout(local_size_x_id = 0, local_size_y_id = 1, local_size_z_id = 2) in;
 
 layout(std430, binding = 0) readonly buffer ActivationBuffer {
-    float16_t X[];
+    f16vec4 X4[];
 };
 
 layout(std430, binding = 1) readonly buffer WeightBuffer {
-    int8_t Wq[];
+    int Wp[];
 };
 
 layout(std430, binding = 2) readonly buffer MetaBuffer {
@@ -34,36 +31,32 @@ layout(push_constant) uniform PushConstants {
 void main() {
     uint row = gl_WorkGroupID.x;
     uint lane = gl_LocalInvocationID.x;
+    uint stride = gl_SubgroupSize;
 
-    uint baseW = row * pc.K;
+    uint K4 = pc.K >> 2;
+    uint block4 = pc.blockSize >> 2;
+
+    uint baseW = row * K4;
     uint baseM = row * pc.Kblocks;
 
     float sum = 0.0;
 
-    for (uint kb = 0; kb < pc.Kblocks; ++kb) {
-        uint packed = 0u;
-        if (lane == 0u) {
-            packed = Meta[baseM + kb];
-        }
-        packed = subgroupShuffle(packed, 0u);
-
-        vec2 so = unpackFloat2x16(packed);
-        float scale = so.x;
-        float offset = so.y;
-
-        uint kBase = kb * pc.blockSize;
-
-        if (lane < pc.blockSize) {
-            uint k0 = kBase + lane;
-            float w0 = float(Wq[baseW + k0]) * scale + offset;
-            sum += w0 * float(X[k0]);
-        }
-
-        uint lane1 = lane + gl_SubgroupSize;
-        if (lane1 < pc.blockSize) {
-            uint k1 = kBase + lane1;
-            float w1 = float(Wq[baseW + k1]) * scale + offset;
-            sum += w1 * float(X[k1]);
+    for (uint idx = lane; idx < K4; idx += stride) {
+        if (idx < K4) {
+            uint kb = idx / block4;
+            vec2 so = unpackFloat2x16(Meta[baseM + kb]);
+            float scale = so.x;
+            float offset = so.y;
+            int packedW = Wp[baseW + idx];
+            vec4 w = vec4(
+                float(bitfieldExtract(packedW, 0, 8)),
+                float(bitfieldExtract(packedW, 8, 8)),
+                float(bitfieldExtract(packedW, 16, 8)),
+                float(bitfieldExtract(packedW, 24, 8)));
+            w = w * scale + vec4(offset);
+            f16vec4 xh = X4[idx];
+            vec4 x = vec4(float(xh.x), float(xh.y), float(xh.z), float(xh.w));
+            sum += dot(w, x);
         }
     }
 
@@ -73,4 +66,3 @@ void main() {
         Y[row] = float16_t(sum);
     }
 }
-

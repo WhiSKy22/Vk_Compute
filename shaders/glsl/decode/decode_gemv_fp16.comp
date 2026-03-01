@@ -31,32 +31,10 @@ void main() {
 
     float sum = 0.0;
 
-    for (uint idx = lane; idx < pc.K_packed; idx += stride * 4) {
-        uint i0 = idx;
-        uint i1 = idx + stride;
-        uint i2 = idx + stride * 2;
-        uint i3 = idx + stride * 3;
-
-        if (i0 < pc.K_packed) {
-            vec2 w = unpackFloat2x16(Wp[baseW + i0]);
-            vec2 x = unpackFloat2x16(Xp[i0]);
-            sum += dot(w, x);
-        }
-        if (i1 < pc.K_packed) {
-            vec2 w = unpackFloat2x16(Wp[baseW + i1]);
-            vec2 x = unpackFloat2x16(Xp[i1]);
-            sum += dot(w, x);
-        }
-        if (i2 < pc.K_packed) {
-            vec2 w = unpackFloat2x16(Wp[baseW + i2]);
-            vec2 x = unpackFloat2x16(Xp[i2]);
-            sum += dot(w, x);
-        }
-        if (i3 < pc.K_packed) {
-            vec2 w = unpackFloat2x16(Wp[baseW + i3]);
-            vec2 x = unpackFloat2x16(Xp[i3]);
-            sum += dot(w, x);
-        }
+    for (uint idx = lane; idx < pc.K_packed; idx += stride) {
+        vec2 w = unpackFloat2x16(Wp[baseW + idx]);
+        vec2 x = unpackFloat2x16(Xp[idx]);
+        sum += dot(w, x);
     }
 
     sum = subgroupAdd(sum);
@@ -65,4 +43,3 @@ void main() {
         Y[row] = float16_t(sum);
     }
 }
-
