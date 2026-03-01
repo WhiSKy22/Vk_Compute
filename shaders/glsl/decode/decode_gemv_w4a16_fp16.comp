@@ -41,36 +41,73 @@ void main() {
 
     float sum = 0.0;
 
-    for (uint idx = lane; idx < K8; idx += stride) {
-        uint kb = idx / block8;
-        vec2 so = unpackFloat2x16(Meta[baseM + kb]);
-        float scale = so.x;
-        float offset = so.y;
+    for (uint idx = lane; idx < K8; idx += stride * 2u) {
+        uint i0 = idx;
+        uint i1 = idx + stride;
 
-        int packedW = Wp[baseW + idx];
+        if (i0 < K8) {
+            uint kb = i0 / block8;
+            vec2 so = unpackFloat2x16(Meta[baseM + kb]);
+            float scale = so.x;
+            float offset = so.y;
 
-        vec4 w0 = vec4(
-            float(bitfieldExtract(packedW, 0, 4)),
-            float(bitfieldExtract(packedW, 4, 4)),
-            float(bitfieldExtract(packedW, 8, 4)),
-            float(bitfieldExtract(packedW, 12, 4)));
-        vec4 w1 = vec4(
-            float(bitfieldExtract(packedW, 16, 4)),
-            float(bitfieldExtract(packedW, 20, 4)),
-            float(bitfieldExtract(packedW, 24, 4)),
-            float(bitfieldExtract(packedW, 28, 4)));
+            int packedW = Wp[baseW + i0];
 
-        w0 = w0 * scale + vec4(offset);
-        w1 = w1 * scale + vec4(offset);
+            vec4 w0 = vec4(
+                float(bitfieldExtract(packedW, 0, 4)),
+                float(bitfieldExtract(packedW, 4, 4)),
+                float(bitfieldExtract(packedW, 8, 4)),
+                float(bitfieldExtract(packedW, 12, 4)));
+            vec4 w1 = vec4(
+                float(bitfieldExtract(packedW, 16, 4)),
+                float(bitfieldExtract(packedW, 20, 4)),
+                float(bitfieldExtract(packedW, 24, 4)),
+                float(bitfieldExtract(packedW, 28, 4)));
 
-        uint xBase = idx << 1;
-        f16vec4 xh0 = X4[xBase];
-        f16vec4 xh1 = X4[xBase + 1u];
+            w0 = w0 * scale + vec4(offset);
+            w1 = w1 * scale + vec4(offset);
 
-        vec4 x0 = vec4(float(xh0.x), float(xh0.y), float(xh0.z), float(xh0.w));
-        vec4 x1 = vec4(float(xh1.x), float(xh1.y), float(xh1.z), float(xh1.w));
+            uint xBase = i0 << 1;
+            f16vec4 xh0 = X4[xBase];
+            f16vec4 xh1 = X4[xBase + 1u];
 
-        sum += dot(w0, x0) + dot(w1, x1);
+            vec4 x0 = vec4(float(xh0.x), float(xh0.y), float(xh0.z), float(xh0.w));
+            vec4 x1 = vec4(float(xh1.x), float(xh1.y), float(xh1.z), float(xh1.w));
+
+            sum += dot(w0, x0) + dot(w1, x1);
+        }
+
+        if (i1 < K8) {
+            uint kb = i1 / block8;
+            vec2 so = unpackFloat2x16(Meta[baseM + kb]);
+            float scale = so.x;
+            float offset = so.y;
+
+            int packedW = Wp[baseW + i1];
+
+            vec4 w0 = vec4(
+                float(bitfieldExtract(packedW, 0, 4)),
+                float(bitfieldExtract(packedW, 4, 4)),
+                float(bitfieldExtract(packedW, 8, 4)),
+                float(bitfieldExtract(packedW, 12, 4)));
+            vec4 w1 = vec4(
+                float(bitfieldExtract(packedW, 16, 4)),
+                float(bitfieldExtract(packedW, 20, 4)),
+                float(bitfieldExtract(packedW, 24, 4)),
+                float(bitfieldExtract(packedW, 28, 4)));
+
+            w0 = w0 * scale + vec4(offset);
+            w1 = w1 * scale + vec4(offset);
+
+            uint xBase = i1 << 1;
+            f16vec4 xh0 = X4[xBase];
+            f16vec4 xh1 = X4[xBase + 1u];
+
+            vec4 x0 = vec4(float(xh0.x), float(xh0.y), float(xh0.z), float(xh0.w));
+            vec4 x1 = vec4(float(xh1.x), float(xh1.y), float(xh1.z), float(xh1.w));
+
+            sum += dot(w0, x0) + dot(w1, x1);
+        }
     }
 
     sum = subgroupAdd(sum);
@@ -79,4 +116,3 @@ void main() {
         Y[row] = float16_t(sum);
     }
 }
-
