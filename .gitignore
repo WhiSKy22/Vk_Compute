@@ -1,6 +1,5 @@
 .vscode/
-Build/
-Build_Android*/
+Build*/
 shaders/spv/
 Temp/
 run.sh

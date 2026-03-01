@@ -178,21 +178,32 @@ void Tensor::upload(const void* src, size_t bytes) {
     if (elementCount_ == 0) {
         return;
     }
-    size_t expectedHostBytes = elementCount_ * hostScalarSize();
-    if (bytes != expectedHostBytes) {
-        throw std::runtime_error("Upload size mismatch.");
-    }
     size_t storageBytes = elementCount_ * storageScalarSize();
 
     const void* uploadData = src;
     std::vector<uint16_t> fp16Buffer;
     if (spec_.dtype == TensorScalarType::Float32 && precision_ == Precision::FP16) {
-        fp16Buffer.resize(elementCount_);
-        const float* floats = static_cast<const float*>(src);
-        for (size_t i = 0; i < elementCount_; ++i) {
-            fp16Buffer[i] = floatToHalf(floats[i]);
+        size_t expectedFloatBytes = elementCount_ * sizeof(float);
+        size_t expectedHalfBytes = elementCount_ * sizeof(uint16_t);
+
+        if (bytes == expectedFloatBytes) {
+            fp16Buffer.resize(elementCount_);
+            const float* floats = static_cast<const float*>(src);
+            for (size_t i = 0; i < elementCount_; ++i) {
+                fp16Buffer[i] = floatToHalf(floats[i]);
+            }
+            uploadData = fp16Buffer.data();
+        } else if (bytes == expectedHalfBytes) {
+            // Accept pre-packed FP16 host data when storage is FP16.
+            uploadData = src;
+        } else {
+            throw std::runtime_error("Upload size mismatch.");
         }
-        uploadData = fp16Buffer.data();
+    } else {
+        size_t expectedHostBytes = elementCount_ * hostScalarSize();
+        if (bytes != expectedHostBytes) {
+            throw std::runtime_error("Upload size mismatch.");
+        }
     }
 
     VkBuffer stagingBuffer = VK_NULL_HANDLE;
