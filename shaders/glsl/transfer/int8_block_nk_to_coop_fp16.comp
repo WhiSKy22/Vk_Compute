@@ -22,7 +22,7 @@ layout(std430, binding = 0) readonly buffer WeightBuffer {
 };
 
 layout(std430, binding = 1) readonly buffer MetaBuffer {
-    uint Meta[]; // packFloat2x16(scale_f16, offset_f16)
+    f16vec2 Meta[]; // (scale_f16, offset_f16)
 };
 
 layout(std430, binding = 2) writeonly buffer DstBuffer {
@@ -69,13 +69,13 @@ void main() {
     float16_t sB = 0.0hf;
     float16_t zB = 0.0hf;
     if (gn < pc.N) {
-        vec2 soA = unpackFloat2x16(Meta[gn * Kblocks + blkA]);
-        sA = float16_t(soA.x);
-        zA = float16_t(soA.y);
+        f16vec2 soA = Meta[gn * Kblocks + blkA];
+        sA = soA.x;
+        zA = soA.y;
         if (useTwoBlocks) {
-            vec2 soB = unpackFloat2x16(Meta[gn * Kblocks + blkB]);
-            sB = float16_t(soB.x);
-            zB = float16_t(soB.y);
+            f16vec2 soB = Meta[gn * Kblocks + blkB];
+            sB = soB.x;
+            zB = soB.y;
         }
     }
 
@@ -115,9 +115,9 @@ void main() {
                 }
             } else {
                 const uint kb = gk / safeBlockSize;
-                vec2 so = unpackFloat2x16(Meta[gn * Kblocks + kb]);
-                s = float16_t(so.x);
-                z = float16_t(so.y);
+                f16vec2 so = Meta[gn * Kblocks + kb];
+                s = so.x;
+                z = so.y;
             }
 
             outVal = float16_t(q) * s + z;

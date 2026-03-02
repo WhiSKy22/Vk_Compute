@@ -91,19 +91,6 @@ static float halfToFloat(uint16_t value) {
     return result;
 }
 
-static uint32_t packScaleOffset(float scale, float offset) {
-    uint32_t lo = static_cast<uint32_t>(floatToHalf(scale));
-    uint32_t hi = static_cast<uint32_t>(floatToHalf(offset));
-    return (hi << 16) | lo;
-}
-
-static void unpackScaleOffset(uint32_t packed, float& scale, float& offset) {
-    uint16_t scaleHalf = static_cast<uint16_t>(packed & 0xFFFFu);
-    uint16_t offsetHalf = static_cast<uint16_t>((packed >> 16) & 0xFFFFu);
-    scale = halfToFloat(scaleHalf);
-    offset = halfToFloat(offsetHalf);
-}
-
 static float roundToFp16(float v) {
     return halfToFloat(floatToHalf(v));
 }
@@ -170,8 +157,8 @@ static void buildWeightsW4Packed(std::vector<uint32_t>& wp, uint32_t N, uint32_t
     }
 }
 
-static void buildMeta(std::vector<uint32_t>& metaPacked, uint32_t N, uint32_t Kblocks) {
-    metaPacked.resize(static_cast<size_t>(N) * static_cast<size_t>(Kblocks));
+static void buildMeta(std::vector<float>& metaFloat2, uint32_t N, uint32_t Kblocks) {
+    metaFloat2.resize(static_cast<size_t>(N) * static_cast<size_t>(Kblocks) * 2u);
     for (uint32_t n = 0; n < N; ++n) {
         size_t base = static_cast<size_t>(n) * static_cast<size_t>(Kblocks);
         for (uint32_t kb = 0; kb < Kblocks; ++kb) {
@@ -180,7 +167,9 @@ static void buildMeta(std::vector<uint32_t>& metaPacked, uint32_t N, uint32_t Kb
             float u1 = static_cast<float>((s >> 24) & 0xFFu) / 255.0f;
             float scale = 0.015f + u0 * 0.035f;
             float offset = -0.12f + u1 * 0.24f;
-            metaPacked[base + kb] = packScaleOffset(scale, offset);
+            size_t idx = (base + kb) * 2u;
+            metaFloat2[idx + 0u] = scale;
+            metaFloat2[idx + 1u] = offset;
         }
     }
 }
@@ -243,7 +232,7 @@ int main(int argc, char** argv) {
             return -1;
         }
 
-        std::vector<uint32_t> hostMeta;
+        std::vector<float> hostMeta;
         buildMeta(hostMeta, N, Kblocks);
 
         std::string shaderName;
@@ -268,7 +257,7 @@ int main(int argc, char** argv) {
         TensorSpec specWp{"Wp", TensorScalarType::Int32, {useInt4 ? static_cast<uint32_t>(hostWpU32.size())
                                                                 : static_cast<uint32_t>(hostWpI32.size())},
                           TensorUsage::Input};
-        TensorSpec specMeta{"Meta", TensorScalarType::Int32, {static_cast<uint32_t>(hostMeta.size())}, TensorUsage::Input};
+        TensorSpec specMeta{"Meta", TensorScalarType::Float32, {N, Kblocks, 2}, TensorUsage::Input};
         TensorSpec specDst{"Dst", TensorScalarType::Float32, {padK, padN}, TensorUsage::Output};
 
         Tensor* tWp = runtime.createTensor(specWp);
@@ -280,7 +269,7 @@ int main(int argc, char** argv) {
         } else {
             runtime.loadInput(*tWp, hostWpI32.data(), hostWpI32.size() * sizeof(int32_t));
         }
-        runtime.loadInput(*tMeta, hostMeta.data(), hostMeta.size() * sizeof(uint32_t));
+        runtime.loadInput(*tMeta, hostMeta.data(), hostMeta.size() * sizeof(float));
 
         struct {
             uint32_t K;
@@ -323,7 +312,7 @@ int main(int argc, char** argv) {
 
         double opMs = fetchOpMs(runtime, opName);
         size_t weightBytes = useInt4 ? (hostWpU32.size() * sizeof(uint32_t)) : (hostWpI32.size() * sizeof(int32_t));
-        size_t metaBytes = hostMeta.size() * sizeof(uint32_t);
+        size_t metaBytes = hostMeta.size() * sizeof(uint16_t);
         size_t outBytes = static_cast<size_t>(padK) * static_cast<size_t>(padN) * sizeof(uint16_t);
         double bwGBs = (weightBytes + metaBytes + outBytes) / (opMs * 1e6);
 
@@ -382,9 +371,10 @@ int main(int argc, char** argv) {
                         uint32_t gn = tn * COOP_N + nIn;
                         if (gn >= N) continue;
 
-                        float scale = 0.0f, offset = 0.0f;
                         uint32_t kb = gk / safeBlockSize;
-                        unpackScaleOffset(hostMeta[static_cast<size_t>(gn) * Kblocks + kb], scale, offset);
+                        size_t metaIdx = (static_cast<size_t>(gn) * Kblocks + kb) * 2u;
+                        float scale = hostMeta[metaIdx + 0u];
+                        float offset = hostMeta[metaIdx + 1u];
                         int q = useInt4 ? getQ4(gn, gk) : getQ8(gn, gk);
                         float ref = roundToFp16(static_cast<float>(q) * scale + offset);
 
