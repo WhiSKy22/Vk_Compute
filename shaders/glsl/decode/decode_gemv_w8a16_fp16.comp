@@ -5,6 +5,7 @@
 #extension GL_KHR_shader_subgroup_arithmetic : require
 
 layout(local_size_x_id = 0, local_size_y_id = 1, local_size_z_id = 2) in;
+layout(constant_id = 3) const uint ACTIVATION = 0; // 0: none, 1: relu, 2: relu6
 
 layout(std430, binding = 0) readonly buffer ActivationBuffer {
     f16vec4 X4[];
@@ -68,6 +69,11 @@ void main() {
 
     if (gl_SubgroupInvocationID == 0u) {
         float y = sum + float(Bias[row]);
+        if (ACTIVATION == 1u) {
+            y = max(y, 0.0);
+        } else if (ACTIVATION == 2u) {
+            y = clamp(y, 0.0, 6.0);
+        }
         Y[row] = float16_t(y);
     }
 }

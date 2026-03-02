@@ -28,6 +28,7 @@ struct Options {
     uint32_t iterations{kDefaultIterations};
     uint32_t warmup{kDefaultWarmup};
     bool verify{false};
+    uint32_t activation{0};
 };
 
 uint32_t parseU32NonZero(const char* arg, const char* name) {
@@ -56,15 +57,37 @@ bool parseBool01(const char* arg, const char* name) {
     }
 }
 
+uint32_t parseActivationMode(const char* arg, const char* name) {
+    try {
+        size_t consumed = 0;
+        unsigned long parsed = std::stoul(arg, &consumed, 10);
+        if (consumed != std::strlen(arg) || parsed > 2) {
+            throw std::runtime_error("");
+        }
+        return static_cast<uint32_t>(parsed);
+    } catch (...) {
+        throw std::runtime_error(std::string("Invalid ") + name + ": " + arg + " (expected 0/1/2)");
+    }
+}
+
+const char* activationName(uint32_t activation) {
+    switch (activation) {
+    case 0: return "None";
+    case 1: return "ReLU";
+    case 2: return "ReLU6";
+    default: return "Unknown";
+    }
+}
+
 Options parseOptions(int argc, char** argv) {
     Options options;
     if (argc == 1) {
         return options;
     }
 
-    if (argc < 4 || argc > 7) {
+    if (argc < 4 || argc > 8) {
         throw std::runtime_error(
-            "Usage: ./MatMul_Decode_GEMV_W8A16 [N K blockSize [iters] [warmup] [verify]]");
+            "Usage: ./MatMul_Decode_GEMV_W8A16 [N K blockSize [iters] [warmup] [verify] [activation]]");
     }
 
     options.N = parseU32NonZero(argv[1], "N");
@@ -79,6 +102,9 @@ Options parseOptions(int argc, char** argv) {
     }
     if (argc >= 7) {
         options.verify = parseBool01(argv[6], "verify");
+    }
+    if (argc >= 8) {
+        options.activation = parseActivationMode(argv[7], "activation");
     }
 
     return options;
@@ -210,6 +236,16 @@ void fillBias(std::vector<float>& biasFloat, std::vector<uint16_t>& biasHalf, ui
     }
 }
 
+float applyActivation(float value, uint32_t activation) {
+    if (activation == 1u) {
+        return std::max(value, 0.0f);
+    }
+    if (activation == 2u) {
+        return std::clamp(value, 0.0f, 6.0f);
+    }
+    return value;
+}
+
 void fillWeights(std::vector<int8_t>& wq, uint32_t N, uint32_t K) {
     wq.resize(static_cast<size_t>(N) * static_cast<size_t>(K));
     for (uint32_t n = 0; n < N; ++n) {
@@ -313,7 +349,9 @@ int main(int argc, char** argv) {
         std::cout << "N=" << N << " K=" << K << " blockSize=" << blockSize
                   << " Kblocks=" << Kblocks << " (Wq packed int8x4)" << std::endl;
         std::cout << "Warmup=" << options.warmup << " Iterations=" << options.iterations
-                  << " Verify=" << (options.verify ? "1" : "0") << std::endl;
+                  << " Verify=" << (options.verify ? "1" : "0")
+                  << " Activation=" << activationName(options.activation)
+                  << "(" << options.activation << ")" << std::endl;
 
         TensorSpec xSpec{"X", TensorScalarType::Float32, {K}, TensorUsage::Input};
         TensorSpec wqSpec{"Wq", TensorScalarType::Int32, {N, K4}, TensorUsage::Input};
@@ -359,7 +397,8 @@ int main(int argc, char** argv) {
             {Y},
             {N, 1, 1},
             pcData,
-            {subgroupSize, 1, 1}};
+            {subgroupSize, 1, 1},
+            {{3u, options.activation}}};
         ComputeOp* gemv = runtime.createOp(gemvSpec);
 
         runtime.beginRecord();
@@ -427,7 +466,7 @@ int main(int argc, char** argv) {
                     }
                 }
 
-                ref[n] = sum + hostBiasFloat[n];
+                ref[n] = applyActivation(sum + hostBiasFloat[n], options.activation);
             }
 
             verifyFloatResult(out.data(), ref.data(), ref.size(), 0.15f, true);

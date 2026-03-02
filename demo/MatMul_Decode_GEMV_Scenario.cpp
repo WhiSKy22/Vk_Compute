@@ -23,6 +23,7 @@ struct Options {
     uint32_t blockSize{kDefaultBlockSize};
     uint32_t iterations{kDefaultIterations};
     uint32_t warmup{kDefaultWarmup};
+    uint32_t activation{0};
 };
 
 enum class QuantType { Int4, Int8 };
@@ -57,13 +58,35 @@ uint32_t parseU32NonZero(const char* arg, const char* name) {
     }
 }
 
+uint32_t parseActivationMode(const char* arg, const char* name) {
+    try {
+        size_t consumed = 0;
+        unsigned long parsed = std::stoul(arg, &consumed, 10);
+        if (consumed != std::strlen(arg) || parsed > 2) {
+            throw std::runtime_error("");
+        }
+        return static_cast<uint32_t>(parsed);
+    } catch (...) {
+        throw std::runtime_error(std::string("Invalid ") + name + ": " + arg + " (expected 0/1/2)");
+    }
+}
+
+const char* activationName(uint32_t activation) {
+    switch (activation) {
+    case 0: return "None";
+    case 1: return "ReLU";
+    case 2: return "ReLU6";
+    default: return "Unknown";
+    }
+}
+
 Options parseOptions(int argc, char** argv) {
     Options options;
     if (argc == 1) {
         return options;
     }
-    if (argc < 2 || argc > 4) {
-        throw std::runtime_error("Usage: ./MatMul_Decode_GEMV_Scenario [blockSize [iters] [warmup]]");
+    if (argc < 2 || argc > 5) {
+        throw std::runtime_error("Usage: ./MatMul_Decode_GEMV_Scenario [blockSize [iters] [warmup] [activation]]");
     }
     options.blockSize = parseU32NonZero(argv[1], "blockSize");
     if (!(options.blockSize == 32 || options.blockSize == 64 || options.blockSize == 128)) {
@@ -74,6 +97,9 @@ Options parseOptions(int argc, char** argv) {
     }
     if (argc >= 4) {
         options.warmup = parseU32NonZero(argv[3], "warmup");
+    }
+    if (argc >= 5) {
+        options.activation = parseActivationMode(argv[4], "activation");
     }
     return options;
 }
@@ -334,7 +360,8 @@ CaseResult runOneCase(const VkContext& ctx, const Options& options, const GemvCa
             {Y},
             {N, 1, 1},
             pcData,
-            {subgroupSize, 1, 1}};
+            {subgroupSize, 1, 1},
+            {{3u, options.activation}}};
         gemv = runtime.createOp(gemvSpec);
     } else {
         uint32_t K4 = K / 4u;
@@ -358,7 +385,8 @@ CaseResult runOneCase(const VkContext& ctx, const Options& options, const GemvCa
             {Y},
             {N, 1, 1},
             pcData,
-            {subgroupSize, 1, 1}};
+            {subgroupSize, 1, 1},
+            {{3u, options.activation}}};
         gemv = runtime.createOp(gemvSpec);
     }
 
@@ -419,7 +447,9 @@ int main(int argc, char** argv) {
         std::cout << "Subgroup Size: " << ctx.getSubgroupSize() << std::endl;
         std::cout << "BlockSize=" << options.blockSize
                   << " Warmup=" << options.warmup
-                  << " Iterations=" << options.iterations << std::endl;
+                  << " Iterations=" << options.iterations
+                  << " Activation=" << activationName(options.activation)
+                  << "(" << options.activation << ")" << std::endl;
 
         std::vector<CaseResult> results;
         results.reserve(cases.size());
