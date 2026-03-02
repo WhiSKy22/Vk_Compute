@@ -18,7 +18,11 @@ layout(std430, binding = 2) readonly buffer MetaBuffer {
     uint Meta[];
 };
 
-layout(std430, binding = 3) writeonly buffer OutputBuffer {
+layout(std430, binding = 3) readonly buffer BiasBuffer {
+    float16_t Bias[];
+};
+
+layout(std430, binding = 4) writeonly buffer OutputBuffer {
     float16_t Y[];
 };
 
@@ -113,6 +117,7 @@ void main() {
     sum = subgroupAdd(sum);
 
     if (gl_SubgroupInvocationID == 0u) {
-        Y[row] = float16_t(sum);
+        float y = sum + float(Bias[row]);
+        Y[row] = float16_t(y);
     }
 }

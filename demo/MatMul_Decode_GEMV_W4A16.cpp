@@ -199,6 +199,17 @@ void fillActivation(std::vector<float>& xFloat, std::vector<uint16_t>& xHalf, ui
     }
 }
 
+void fillBias(std::vector<float>& biasFloat, std::vector<uint16_t>& biasHalf, uint32_t N) {
+    biasFloat.assign(N, 0.0f);
+    biasHalf.assign(N, 0);
+    for (uint32_t i = 0; i < N; ++i) {
+        int v = static_cast<int>(i % 17) - 8;
+        float b = static_cast<float>(v) / 32.0f;
+        biasFloat[i] = b;
+        biasHalf[i] = floatToHalf(b);
+    }
+}
+
 int8_t clampInt4(int v) {
     if (v < -8) v = -8;
     if (v > 7) v = 7;
@@ -316,7 +327,7 @@ int main(int argc, char** argv) {
         uint32_t Kblocks = K / blockSize;
         uint32_t K8 = K / 8u;
 
-        std::cout << "W4A16 GEMV: Y[N] = dequant(W4[N,K]) * X[K] (FP16)" << std::endl;
+        std::cout << "W4A16 GEMV: Y[N] = dequant(W4[N,K]) * X[K] + Bias[N] (FP16)" << std::endl;
         std::cout << "N=" << N << " K=" << K << " blockSize=" << blockSize
                   << " Kblocks=" << Kblocks << " (W packed int4, device loads int32)" << std::endl;
         std::cout << "Warmup=" << options.warmup << " Iterations=" << options.iterations
@@ -325,11 +336,13 @@ int main(int argc, char** argv) {
         TensorSpec xSpec{"X", TensorScalarType::Float32, {K}, TensorUsage::Input};
         TensorSpec wpSpec{"Wp", TensorScalarType::Int32, {N, K8}, TensorUsage::Input};
         TensorSpec metaSpec{"Meta", TensorScalarType::Int32, {N, Kblocks}, TensorUsage::Input};
+        TensorSpec biasSpec{"Bias", TensorScalarType::Float32, {N}, TensorUsage::Input};
         TensorSpec ySpec{"Y", TensorScalarType::Float32, {N}, TensorUsage::Output};
 
         Tensor* X = runtime.createTensor(xSpec);
         Tensor* Wp = runtime.createTensor(wpSpec);
         Tensor* Meta = runtime.createTensor(metaSpec);
+        Tensor* Bias = runtime.createTensor(biasSpec);
         Tensor* Y = runtime.createTensor(ySpec);
 
         std::vector<float> hostX;
@@ -347,6 +360,11 @@ int main(int argc, char** argv) {
         fillMeta(hostMetaPacked, N, Kblocks);
         runtime.loadInput(*Meta, hostMetaPacked.data(), hostMetaPacked.size() * sizeof(uint32_t));
 
+        std::vector<float> hostBiasFloat;
+        std::vector<uint16_t> hostBiasHalf;
+        fillBias(hostBiasFloat, hostBiasHalf, N);
+        runtime.loadInput(*Bias, hostBiasHalf.data(), hostBiasHalf.size() * sizeof(uint16_t));
+
         PushConstants pc{K, blockSize, Kblocks};
         std::vector<uint8_t> pcData(sizeof(PushConstants));
         std::memcpy(pcData.data(), &pc, sizeof(PushConstants));
@@ -355,7 +373,7 @@ int main(int argc, char** argv) {
             "Decode_GEMV_W4A16",
             "shaders/spv",
             "decode_gemv_w4a16",
-            {X, Wp, Meta},
+            {X, Wp, Meta, Bias},
             {Y},
             {N, 1, 1},
             pcData,
@@ -380,8 +398,9 @@ int main(int argc, char** argv) {
         uint64_t weightBytes = static_cast<uint64_t>(N) * static_cast<uint64_t>(K) / 2ull;
         uint64_t metaBytes = static_cast<uint64_t>(N) * static_cast<uint64_t>(Kblocks) * 4ull;
         uint64_t activationBytes = static_cast<uint64_t>(K) * 2ull;
+        uint64_t biasBytes = static_cast<uint64_t>(N) * 2ull;
         uint64_t outputBytes = static_cast<uint64_t>(N) * 2ull;
-        uint64_t idealTotalBytes = weightBytes + metaBytes + activationBytes + outputBytes;
+        uint64_t idealTotalBytes = weightBytes + metaBytes + activationBytes + biasBytes + outputBytes;
 
         double bwWeightOnly = toBandwidthGBs(weightBytes, avgMs);
         double bwWeightMeta = toBandwidthGBs(weightBytes + metaBytes, avgMs);
@@ -427,7 +446,7 @@ int main(int argc, char** argv) {
                     }
                 }
 
-                ref[n] = sum;
+                ref[n] = sum + hostBiasFloat[n];
             }
 
             verifyFloatResult(out.data(), ref.data(), ref.size(), 0.20f, true);
@@ -439,4 +458,3 @@ int main(int argc, char** argv) {
     }
     return 0;
 }
-

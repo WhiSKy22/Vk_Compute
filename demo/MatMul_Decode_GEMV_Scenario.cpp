@@ -40,6 +40,7 @@ struct CaseResult {
     uint64_t weightBytes{0};
     uint64_t metaBytes{0};
     uint64_t activationBytes{0};
+    uint64_t biasBytes{0};
     uint64_t outputBytes{0};
 };
 
@@ -152,6 +153,15 @@ void fillActivationHalf(std::vector<uint16_t>& xHalf, uint32_t K) {
         int v = static_cast<int>(i % 13) - 6;
         float f = static_cast<float>(v) / 7.0f;
         xHalf[i] = floatToHalf(f);
+    }
+}
+
+void fillBiasHalf(std::vector<uint16_t>& biasHalf, uint32_t N) {
+    biasHalf.assign(N, 0);
+    for (uint32_t i = 0; i < N; ++i) {
+        int v = static_cast<int>(i % 17) - 8;
+        float b = static_cast<float>(v) / 32.0f;
+        biasHalf[i] = floatToHalf(b);
     }
 }
 
@@ -278,10 +288,12 @@ CaseResult runOneCase(const VkContext& ctx, const Options& options, const GemvCa
 
     TensorSpec xSpec{"X", TensorScalarType::Float32, {K}, TensorUsage::Input};
     TensorSpec metaSpec{"Meta", TensorScalarType::Int32, {N, Kblocks}, TensorUsage::Input};
+    TensorSpec biasSpec{"Bias", TensorScalarType::Float32, {N}, TensorUsage::Input};
     TensorSpec ySpec{"Y", TensorScalarType::Float32, {N}, TensorUsage::Output};
 
     Tensor* X = runtime.createTensor(xSpec);
     Tensor* Meta = runtime.createTensor(metaSpec);
+    Tensor* Bias = runtime.createTensor(biasSpec);
     Tensor* Y = runtime.createTensor(ySpec);
 
     std::vector<uint16_t> hostXHalf;
@@ -291,6 +303,10 @@ CaseResult runOneCase(const VkContext& ctx, const Options& options, const GemvCa
     std::vector<uint32_t> hostMetaPacked;
     fillMetaPacked(hostMetaPacked, N, Kblocks);
     runtime.loadInput(*Meta, hostMetaPacked.data(), hostMetaPacked.size() * sizeof(uint32_t));
+
+    std::vector<uint16_t> hostBiasHalf;
+    fillBiasHalf(hostBiasHalf, N);
+    runtime.loadInput(*Bias, hostBiasHalf.data(), hostBiasHalf.size() * sizeof(uint16_t));
 
     ComputeOp* gemv = nullptr;
     std::string shaderBase;
@@ -314,7 +330,7 @@ CaseResult runOneCase(const VkContext& ctx, const Options& options, const GemvCa
             "Decode_GEMV_W4A16",
             "shaders/spv",
             shaderBase,
-            {X, Wp, Meta},
+            {X, Wp, Meta, Bias},
             {Y},
             {N, 1, 1},
             pcData,
@@ -338,7 +354,7 @@ CaseResult runOneCase(const VkContext& ctx, const Options& options, const GemvCa
             "Decode_GEMV_W8A16",
             "shaders/spv",
             shaderBase,
-            {X, Wq, Meta},
+            {X, Wq, Meta, Bias},
             {Y},
             {N, 1, 1},
             pcData,
@@ -366,6 +382,7 @@ CaseResult runOneCase(const VkContext& ctx, const Options& options, const GemvCa
     r.avgMs = avgMs;
     r.metaBytes = static_cast<uint64_t>(N) * static_cast<uint64_t>(Kblocks) * 4ull;
     r.activationBytes = static_cast<uint64_t>(K) * 2ull;
+    r.biasBytes = static_cast<uint64_t>(N) * 2ull;
     r.outputBytes = static_cast<uint64_t>(N) * 2ull;
     if (c.quant == QuantType::Int4) {
         r.weightBytes = static_cast<uint64_t>(N) * static_cast<uint64_t>(K) / 2ull;
@@ -424,7 +441,7 @@ int main(int argc, char** argv) {
             const uint64_t count = static_cast<uint64_t>(c.count);
             const double weightedMs = r.avgMs * static_cast<double>(count);
             const uint64_t weightMetaBytes = r.weightBytes + r.metaBytes;
-            const uint64_t idealBytes = r.weightBytes + r.metaBytes + r.activationBytes + r.outputBytes;
+            const uint64_t idealBytes = r.weightBytes + r.metaBytes + r.activationBytes + r.biasBytes + r.outputBytes;
 
             std::cout << "Avg GPU time: " << r.avgMs << " ms"
                       << "  (weighted: " << weightedMs << " ms)" << std::endl;
@@ -457,4 +474,3 @@ int main(int argc, char** argv) {
         return -1;
     }
 }
-
