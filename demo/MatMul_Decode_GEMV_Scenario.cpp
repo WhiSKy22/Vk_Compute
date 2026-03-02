@@ -24,6 +24,7 @@ struct Options {
     uint32_t iterations{kDefaultIterations};
     uint32_t warmup{kDefaultWarmup};
     uint32_t activation{0};
+    Precision precision{Precision::FP16};
 };
 
 enum class QuantType { Int4, Int8 };
@@ -80,13 +81,32 @@ const char* activationName(uint32_t activation) {
     }
 }
 
+Precision parsePrecisionMode(const char* arg, const char* name) {
+    try {
+        size_t consumed = 0;
+        unsigned long parsed = std::stoul(arg, &consumed, 10);
+        if (consumed != std::strlen(arg)) {
+            throw std::runtime_error("");
+        }
+        if (parsed == 16ul) return Precision::FP16;
+        if (parsed == 32ul) return Precision::FP32;
+        throw std::runtime_error("");
+    } catch (...) {
+        throw std::runtime_error(std::string("Invalid ") + name + ": " + arg + " (expected 16 or 32)");
+    }
+}
+
+const char* precisionName(Precision precision) {
+    return precision == Precision::FP16 ? "FP16" : "FP32";
+}
+
 Options parseOptions(int argc, char** argv) {
     Options options;
     if (argc == 1) {
         return options;
     }
-    if (argc < 2 || argc > 5) {
-        throw std::runtime_error("Usage: ./MatMul_Decode_GEMV_Scenario [blockSize [iters] [warmup] [activation]]");
+    if (argc < 2 || argc > 6) {
+        throw std::runtime_error("Usage: ./MatMul_Decode_GEMV_Scenario [blockSize [iters] [warmup] [activation] [precision]]");
     }
     options.blockSize = parseU32NonZero(argv[1], "blockSize");
     if (!(options.blockSize == 32 || options.blockSize == 64 || options.blockSize == 128)) {
@@ -100,6 +120,9 @@ Options parseOptions(int argc, char** argv) {
     }
     if (argc >= 5) {
         options.activation = parseActivationMode(argv[4], "activation");
+    }
+    if (argc >= 6) {
+        options.precision = parsePrecisionMode(argv[5], "precision");
     }
     return options;
 }
@@ -182,12 +205,28 @@ void fillActivationHalf(std::vector<uint16_t>& xHalf, uint32_t K) {
     }
 }
 
+void fillActivationFloat(std::vector<float>& xFloat, uint32_t K) {
+    xFloat.assign(K, 0.0f);
+    for (uint32_t i = 0; i < K; ++i) {
+        int v = static_cast<int>(i % 13) - 6;
+        xFloat[i] = static_cast<float>(v) / 7.0f;
+    }
+}
+
 void fillBiasHalf(std::vector<uint16_t>& biasHalf, uint32_t N) {
     biasHalf.assign(N, 0);
     for (uint32_t i = 0; i < N; ++i) {
         int v = static_cast<int>(i % 17) - 8;
         float b = static_cast<float>(v) / 32.0f;
         biasHalf[i] = floatToHalf(b);
+    }
+}
+
+void fillBiasFloat(std::vector<float>& biasFloat, uint32_t N) {
+    biasFloat.assign(N, 0.0f);
+    for (uint32_t i = 0; i < N; ++i) {
+        int v = static_cast<int>(i % 17) - 8;
+        biasFloat[i] = static_cast<float>(v) / 32.0f;
     }
 }
 
@@ -218,6 +257,22 @@ void fillMetaPacked(std::vector<uint32_t>& metaPacked, uint32_t N, uint32_t Kblo
             float scale = 0.015f + u0 * 0.035f;
             float offset = -0.12f + u1 * 0.24f;
             metaPacked[base + kb] = packScaleOffset(scale, offset);
+        }
+    }
+}
+
+void fillMetaFp32(std::vector<float>& metaFloat2, uint32_t N, uint32_t Kblocks) {
+    metaFloat2.resize(static_cast<size_t>(N) * static_cast<size_t>(Kblocks) * 2u);
+    for (uint32_t n = 0; n < N; ++n) {
+        for (uint32_t kb = 0; kb < Kblocks; ++kb) {
+            uint32_t s = (n + 17u) * 2246822519u + (kb + 23u) * 3266489917u;
+            float u0 = static_cast<float>((s >> 8) & 0xFFFFu) / 65535.0f;
+            float u1 = static_cast<float>((s >> 24) & 0xFFu) / 255.0f;
+            float scale = 0.015f + u0 * 0.035f;
+            float offset = -0.12f + u1 * 0.24f;
+            size_t idx = (static_cast<size_t>(n) * static_cast<size_t>(Kblocks) + kb) * 2u;
+            metaFloat2[idx + 0u] = scale;
+            metaFloat2[idx + 1u] = offset;
         }
     }
 }
@@ -301,7 +356,7 @@ CaseResult runOneCase(const VkContext& ctx, const Options& options, const GemvCa
     }
 
     Runtime runtime(ctx);
-    runtime.setPrecision(Precision::FP16);
+    runtime.setPrecision(options.precision);
     runtime.enableTimeProfile(true);
 
     uint32_t subgroupSize = ctx.getSubgroupSize();
@@ -314,6 +369,9 @@ CaseResult runOneCase(const VkContext& ctx, const Options& options, const GemvCa
 
     TensorSpec xSpec{"X", TensorScalarType::Float32, {K}, TensorUsage::Input};
     TensorSpec metaSpec{"Meta", TensorScalarType::Int32, {N, Kblocks}, TensorUsage::Input};
+    if (options.precision == Precision::FP32) {
+        metaSpec = TensorSpec{"Meta", TensorScalarType::Float32, {N, Kblocks, 2}, TensorUsage::Input};
+    }
     TensorSpec biasSpec{"Bias", TensorScalarType::Float32, {N}, TensorUsage::Input};
     TensorSpec ySpec{"Y", TensorScalarType::Float32, {N}, TensorUsage::Output};
 
@@ -323,16 +381,34 @@ CaseResult runOneCase(const VkContext& ctx, const Options& options, const GemvCa
     Tensor* Y = runtime.createTensor(ySpec);
 
     std::vector<uint16_t> hostXHalf;
-    fillActivationHalf(hostXHalf, K);
-    runtime.loadInput(*X, hostXHalf.data(), hostXHalf.size() * sizeof(uint16_t));
+    std::vector<float> hostXFloat;
+    if (options.precision == Precision::FP16) {
+        fillActivationHalf(hostXHalf, K);
+        runtime.loadInput(*X, hostXHalf.data(), hostXHalf.size() * sizeof(uint16_t));
+    } else {
+        fillActivationFloat(hostXFloat, K);
+        runtime.loadInput(*X, hostXFloat.data(), hostXFloat.size() * sizeof(float));
+    }
 
     std::vector<uint32_t> hostMetaPacked;
-    fillMetaPacked(hostMetaPacked, N, Kblocks);
-    runtime.loadInput(*Meta, hostMetaPacked.data(), hostMetaPacked.size() * sizeof(uint32_t));
+    std::vector<float> hostMetaFp32;
+    if (options.precision == Precision::FP16) {
+        fillMetaPacked(hostMetaPacked, N, Kblocks);
+        runtime.loadInput(*Meta, hostMetaPacked.data(), hostMetaPacked.size() * sizeof(uint32_t));
+    } else {
+        fillMetaFp32(hostMetaFp32, N, Kblocks);
+        runtime.loadInput(*Meta, hostMetaFp32.data(), hostMetaFp32.size() * sizeof(float));
+    }
 
     std::vector<uint16_t> hostBiasHalf;
-    fillBiasHalf(hostBiasHalf, N);
-    runtime.loadInput(*Bias, hostBiasHalf.data(), hostBiasHalf.size() * sizeof(uint16_t));
+    std::vector<float> hostBiasFloat;
+    if (options.precision == Precision::FP16) {
+        fillBiasHalf(hostBiasHalf, N);
+        runtime.loadInput(*Bias, hostBiasHalf.data(), hostBiasHalf.size() * sizeof(uint16_t));
+    } else {
+        fillBiasFloat(hostBiasFloat, N);
+        runtime.loadInput(*Bias, hostBiasFloat.data(), hostBiasFloat.size() * sizeof(float));
+    }
 
     ComputeOp* gemv = nullptr;
     std::string shaderBase;
@@ -408,10 +484,12 @@ CaseResult runOneCase(const VkContext& ctx, const Options& options, const GemvCa
     CaseResult r;
     r.c = c;
     r.avgMs = avgMs;
-    r.metaBytes = static_cast<uint64_t>(N) * static_cast<uint64_t>(Kblocks) * 4ull;
-    r.activationBytes = static_cast<uint64_t>(K) * 2ull;
-    r.biasBytes = static_cast<uint64_t>(N) * 2ull;
-    r.outputBytes = static_cast<uint64_t>(N) * 2ull;
+    r.metaBytes = static_cast<uint64_t>(N) * static_cast<uint64_t>(Kblocks) *
+        (options.precision == Precision::FP16 ? 4ull : 8ull);
+    uint64_t scalarBytes = options.precision == Precision::FP16 ? 2ull : 4ull;
+    r.activationBytes = static_cast<uint64_t>(K) * scalarBytes;
+    r.biasBytes = static_cast<uint64_t>(N) * scalarBytes;
+    r.outputBytes = static_cast<uint64_t>(N) * scalarBytes;
     if (c.quant == QuantType::Int4) {
         r.weightBytes = static_cast<uint64_t>(N) * static_cast<uint64_t>(K) / 2ull;
     } else {
@@ -449,7 +527,8 @@ int main(int argc, char** argv) {
                   << " Warmup=" << options.warmup
                   << " Iterations=" << options.iterations
                   << " Activation=" << activationName(options.activation)
-                  << "(" << options.activation << ")" << std::endl;
+                  << "(" << options.activation << ")"
+                  << " Precision=" << precisionName(options.precision) << std::endl;
 
         std::vector<CaseResult> results;
         results.reserve(cases.size());

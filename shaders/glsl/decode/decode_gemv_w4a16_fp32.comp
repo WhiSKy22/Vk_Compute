@@ -1,0 +1,121 @@
+#version 450
+#extension GL_KHR_shader_subgroup_basic : require
+#extension GL_KHR_shader_subgroup_arithmetic : require
+
+layout(local_size_x_id = 0, local_size_y_id = 1, local_size_z_id = 2) in;
+layout(constant_id = 3) const uint ACTIVATION = 0; // 0: none, 1: relu, 2: relu6
+
+layout(std430, binding = 0) readonly buffer ActivationBuffer {
+    vec4 X4[];
+};
+
+layout(std430, binding = 1) readonly buffer WeightBuffer {
+    int Wp[];
+};
+
+layout(std430, binding = 2) readonly buffer MetaBuffer {
+    vec2 Meta[];
+};
+
+layout(std430, binding = 3) readonly buffer BiasBuffer {
+    float Bias[];
+};
+
+layout(std430, binding = 4) writeonly buffer OutputBuffer {
+    float Y[];
+};
+
+layout(push_constant) uniform PushConstants {
+    uint K;
+    uint blockSize;
+    uint Kblocks;
+} pc;
+
+void main() {
+    uint row = gl_WorkGroupID.x;
+    uint lane = gl_LocalInvocationID.x;
+    uint stride = gl_SubgroupSize;
+
+    uint K8 = pc.K >> 3;
+    uint block8 = pc.blockSize >> 3;
+
+    uint baseW = row * K8;
+    uint baseM = row * pc.Kblocks;
+
+    float sum = 0.0;
+
+    for (uint idx = lane; idx < K8; idx += stride * 2u) {
+        uint i0 = idx;
+        uint i1 = idx + stride;
+
+        if (i0 < K8) {
+            uint kb = i0 / block8;
+            vec2 so = Meta[baseM + kb];
+            float scale = so.x;
+            float offset = so.y;
+
+            int packedW = Wp[baseW + i0];
+
+            vec4 w0 = vec4(
+                float(bitfieldExtract(packedW, 0, 4)),
+                float(bitfieldExtract(packedW, 4, 4)),
+                float(bitfieldExtract(packedW, 8, 4)),
+                float(bitfieldExtract(packedW, 12, 4)));
+            vec4 w1 = vec4(
+                float(bitfieldExtract(packedW, 16, 4)),
+                float(bitfieldExtract(packedW, 20, 4)),
+                float(bitfieldExtract(packedW, 24, 4)),
+                float(bitfieldExtract(packedW, 28, 4)));
+
+            w0 = w0 * scale + vec4(offset);
+            w1 = w1 * scale + vec4(offset);
+
+            uint xBase = i0 << 1;
+            vec4 x0 = X4[xBase];
+            vec4 x1 = X4[xBase + 1u];
+
+            sum += dot(w0, x0) + dot(w1, x1);
+        }
+
+        if (i1 < K8) {
+            uint kb = i1 / block8;
+            vec2 so = Meta[baseM + kb];
+            float scale = so.x;
+            float offset = so.y;
+
+            int packedW = Wp[baseW + i1];
+
+            vec4 w0 = vec4(
+                float(bitfieldExtract(packedW, 0, 4)),
+                float(bitfieldExtract(packedW, 4, 4)),
+                float(bitfieldExtract(packedW, 8, 4)),
+                float(bitfieldExtract(packedW, 12, 4)));
+            vec4 w1 = vec4(
+                float(bitfieldExtract(packedW, 16, 4)),
+                float(bitfieldExtract(packedW, 20, 4)),
+                float(bitfieldExtract(packedW, 24, 4)),
+                float(bitfieldExtract(packedW, 28, 4)));
+
+            w0 = w0 * scale + vec4(offset);
+            w1 = w1 * scale + vec4(offset);
+
+            uint xBase = i1 << 1;
+            vec4 x0 = X4[xBase];
+            vec4 x1 = X4[xBase + 1u];
+
+            sum += dot(w0, x0) + dot(w1, x1);
+        }
+    }
+
+    sum = subgroupAdd(sum);
+
+    if (gl_SubgroupInvocationID == 0u) {
+        float y = sum + Bias[row];
+        if (ACTIVATION == 1u) {
+            y = max(y, 0.0);
+        } else if (ACTIVATION == 2u) {
+            y = clamp(y, 0.0, 6.0);
+        }
+        Y[row] = y;
+    }
+}

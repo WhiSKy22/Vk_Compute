@@ -29,6 +29,7 @@ struct Options {
     uint32_t warmup{kDefaultWarmup};
     bool verify{false};
     uint32_t activation{0};
+    Precision precision{Precision::FP16};
 };
 
 uint32_t parseU32NonZero(const char* arg, const char* name) {
@@ -79,15 +80,34 @@ const char* activationName(uint32_t activation) {
     }
 }
 
+Precision parsePrecisionMode(const char* arg, const char* name) {
+    try {
+        size_t consumed = 0;
+        unsigned long parsed = std::stoul(arg, &consumed, 10);
+        if (consumed != std::strlen(arg)) {
+            throw std::runtime_error("");
+        }
+        if (parsed == 16ul) return Precision::FP16;
+        if (parsed == 32ul) return Precision::FP32;
+        throw std::runtime_error("");
+    } catch (...) {
+        throw std::runtime_error(std::string("Invalid ") + name + ": " + arg + " (expected 16 or 32)");
+    }
+}
+
+const char* precisionName(Precision precision) {
+    return precision == Precision::FP16 ? "FP16" : "FP32";
+}
+
 Options parseOptions(int argc, char** argv) {
     Options options;
     if (argc == 1) {
         return options;
     }
 
-    if (argc < 4 || argc > 8) {
+    if (argc < 4 || argc > 9) {
         throw std::runtime_error(
-            "Usage: ./MatMul_Decode_GEMV_W8A16 [N K blockSize [iters] [warmup] [verify] [activation]]");
+            "Usage: ./MatMul_Decode_GEMV_W8A16 [N K blockSize [iters] [warmup] [verify] [activation] [precision]]");
     }
 
     options.N = parseU32NonZero(argv[1], "N");
@@ -105,6 +125,9 @@ Options parseOptions(int argc, char** argv) {
     }
     if (argc >= 8) {
         options.activation = parseActivationMode(argv[7], "activation");
+    }
+    if (argc >= 9) {
+        options.precision = parsePrecisionMode(argv[8], "precision");
     }
 
     return options;
@@ -306,6 +329,22 @@ void fillMeta(std::vector<uint32_t>& metaPacked, uint32_t N, uint32_t Kblocks) {
     }
 }
 
+void fillMetaFp32(std::vector<float>& metaFloat2, uint32_t N, uint32_t Kblocks) {
+    metaFloat2.resize(static_cast<size_t>(N) * static_cast<size_t>(Kblocks) * 2u);
+    for (uint32_t n = 0; n < N; ++n) {
+        for (uint32_t kb = 0; kb < Kblocks; ++kb) {
+            uint32_t s = (n + 17u) * 2246822519u + (kb + 23u) * 3266489917u;
+            float u0 = static_cast<float>((s >> 8) & 0xFFFFu) / 65535.0f;
+            float u1 = static_cast<float>((s >> 24) & 0xFFu) / 255.0f;
+            float scale = 0.015f + u0 * 0.035f;
+            float offset = -0.12f + u1 * 0.24f;
+            size_t idx = (static_cast<size_t>(n) * static_cast<size_t>(Kblocks) + kb) * 2u;
+            metaFloat2[idx + 0u] = scale;
+            metaFloat2[idx + 1u] = offset;
+        }
+    }
+}
+
 struct PushConstants {
     uint32_t K;
     uint32_t blockSize;
@@ -333,7 +372,7 @@ int main(int argc, char** argv) {
         std::cout << "Subgroup Size: " << ctx.getSubgroupSize() << std::endl;
 
         Runtime runtime(ctx);
-        runtime.setPrecision(Precision::FP16);
+        runtime.setPrecision(options.precision);
         runtime.enableTimeProfile(true);
 
         uint32_t subgroupSize = ctx.getSubgroupSize();
@@ -345,17 +384,22 @@ int main(int argc, char** argv) {
         uint32_t Kblocks = K / blockSize;
         uint32_t K4 = K / 4u;
 
-        std::cout << "W8A16 GEMV: Y[N] = dequant(Wq[N,K]) * X[K] + Bias[N] (FP16)" << std::endl;
+        std::cout << "W8A16 GEMV: Y[N] = dequant(Wq[N,K]) * X[K] + Bias[N] (" << precisionName(options.precision)
+                  << ")" << std::endl;
         std::cout << "N=" << N << " K=" << K << " blockSize=" << blockSize
                   << " Kblocks=" << Kblocks << " (Wq packed int8x4)" << std::endl;
         std::cout << "Warmup=" << options.warmup << " Iterations=" << options.iterations
                   << " Verify=" << (options.verify ? "1" : "0")
                   << " Activation=" << activationName(options.activation)
-                  << "(" << options.activation << ")" << std::endl;
+                  << "(" << options.activation << ")"
+                  << " Precision=" << precisionName(options.precision) << std::endl;
 
         TensorSpec xSpec{"X", TensorScalarType::Float32, {K}, TensorUsage::Input};
         TensorSpec wqSpec{"Wq", TensorScalarType::Int32, {N, K4}, TensorUsage::Input};
         TensorSpec metaSpec{"Meta", TensorScalarType::Int32, {N, Kblocks}, TensorUsage::Input};
+        if (options.precision == Precision::FP32) {
+            metaSpec = TensorSpec{"Meta", TensorScalarType::Float32, {N, Kblocks, 2}, TensorUsage::Input};
+        }
         TensorSpec biasSpec{"Bias", TensorScalarType::Float32, {N}, TensorUsage::Input};
         TensorSpec ySpec{"Y", TensorScalarType::Float32, {N}, TensorUsage::Output};
 
@@ -368,7 +412,11 @@ int main(int argc, char** argv) {
         std::vector<float> hostX;
         std::vector<uint16_t> hostXHalf;
         fillActivation(hostX, hostXHalf, K);
-        runtime.loadInput(*X, hostXHalf.data(), hostXHalf.size() * sizeof(uint16_t));
+        if (options.precision == Precision::FP16) {
+            runtime.loadInput(*X, hostXHalf.data(), hostXHalf.size() * sizeof(uint16_t));
+        } else {
+            runtime.loadInput(*X, hostX.data(), hostX.size() * sizeof(float));
+        }
 
         std::vector<int8_t> hostWq;
         fillWeights(hostWq, N, K);
@@ -377,13 +425,23 @@ int main(int argc, char** argv) {
         runtime.loadInput(*Wq, hostWp.data(), hostWp.size() * sizeof(int32_t));
 
         std::vector<uint32_t> hostMetaPacked;
-        fillMeta(hostMetaPacked, N, Kblocks);
-        runtime.loadInput(*Meta, hostMetaPacked.data(), hostMetaPacked.size() * sizeof(uint32_t));
+        std::vector<float> hostMetaFp32;
+        if (options.precision == Precision::FP16) {
+            fillMeta(hostMetaPacked, N, Kblocks);
+            runtime.loadInput(*Meta, hostMetaPacked.data(), hostMetaPacked.size() * sizeof(uint32_t));
+        } else {
+            fillMetaFp32(hostMetaFp32, N, Kblocks);
+            runtime.loadInput(*Meta, hostMetaFp32.data(), hostMetaFp32.size() * sizeof(float));
+        }
 
         std::vector<float> hostBiasFloat;
         std::vector<uint16_t> hostBiasHalf;
         fillBias(hostBiasFloat, hostBiasHalf, N);
-        runtime.loadInput(*Bias, hostBiasHalf.data(), hostBiasHalf.size() * sizeof(uint16_t));
+        if (options.precision == Precision::FP16) {
+            runtime.loadInput(*Bias, hostBiasHalf.data(), hostBiasHalf.size() * sizeof(uint16_t));
+        } else {
+            runtime.loadInput(*Bias, hostBiasFloat.data(), hostBiasFloat.size() * sizeof(float));
+        }
 
         PushConstants pc{K, blockSize, Kblocks};
         std::vector<uint8_t> pcData(sizeof(PushConstants));
@@ -417,10 +475,12 @@ int main(int argc, char** argv) {
 
         double avgMs = totalMs / static_cast<double>(options.iterations);
         uint64_t weightBytes = static_cast<uint64_t>(N) * static_cast<uint64_t>(K) * 1ull;
-        uint64_t metaBytes = static_cast<uint64_t>(N) * static_cast<uint64_t>(Kblocks) * 4ull;
-        uint64_t activationBytes = static_cast<uint64_t>(K) * 2ull;
-        uint64_t biasBytes = static_cast<uint64_t>(N) * 2ull;
-        uint64_t outputBytes = static_cast<uint64_t>(N) * 2ull;
+        uint64_t metaBytes = static_cast<uint64_t>(N) * static_cast<uint64_t>(Kblocks) *
+            (options.precision == Precision::FP16 ? 4ull : 8ull);
+        uint64_t scalarBytes = options.precision == Precision::FP16 ? 2ull : 4ull;
+        uint64_t activationBytes = static_cast<uint64_t>(K) * scalarBytes;
+        uint64_t biasBytes = static_cast<uint64_t>(N) * scalarBytes;
+        uint64_t outputBytes = static_cast<uint64_t>(N) * scalarBytes;
         uint64_t idealTotalBytes = weightBytes + metaBytes + activationBytes + biasBytes + outputBytes;
 
         double bwWeightOnly = toBandwidthGBs(weightBytes, avgMs);
@@ -456,7 +516,13 @@ int main(int argc, char** argv) {
                 for (uint32_t kb = 0; kb < Kblocks; ++kb) {
                     float scale = 0.0f;
                     float offset = 0.0f;
-                    unpackScaleOffset(hostMetaPacked[mBase + kb], scale, offset);
+                    if (options.precision == Precision::FP16) {
+                        unpackScaleOffset(hostMetaPacked[mBase + kb], scale, offset);
+                    } else {
+                        size_t metaIdx = (mBase + kb) * 2u;
+                        scale = hostMetaFp32[metaIdx + 0u];
+                        offset = hostMetaFp32[metaIdx + 1u];
+                    }
                     uint32_t kBase = kb * blockSize;
 
                     for (uint32_t i = 0; i < blockSize; ++i) {
