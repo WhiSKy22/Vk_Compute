@@ -16,7 +16,7 @@ layout(std430, binding = 1) readonly buffer WeightBuffer {
 };
 
 layout(std430, binding = 2) readonly buffer MetaBuffer {
-    uint Meta[];
+    f16vec2 Meta[];
 };
 
 layout(std430, binding = 3) readonly buffer BiasBuffer {
@@ -49,9 +49,9 @@ void main() {
     for (uint idx = lane; idx < K4; idx += stride) {
         if (idx < K4) {
             uint kb = idx / block4;
-            vec2 so = unpackFloat2x16(Meta[baseM + kb]);
-            float scale = so.x;
-            float offset = so.y;
+            f16vec2 so = Meta[baseM + kb];
+            float scale = float(so.x);
+            float offset = float(so.y);
             int packedW = Wp[baseW + idx];
             vec4 w = vec4(
                 float(bitfieldExtract(packedW, 0, 8)),
