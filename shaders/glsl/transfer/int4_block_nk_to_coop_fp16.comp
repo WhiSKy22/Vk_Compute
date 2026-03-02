@@ -1,0 +1,115 @@
+#version 450
+#extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
+#extension GL_EXT_shader_16bit_storage : require
+
+// Dequantize int4 per-block weights stored as logical [N, K] (row-major) into coop-packed tiles.
+// Input:
+//   - Wp: packed 8x int4 raw nibbles per uint32 word, row-major by N then K/8
+//   - Meta: uint packed (scale_f16, offset_f16), row-major [N, Kblocks]
+// Output:
+//   - Dst: coop-packed [Kt, Nt, COOP_K, COOP_N] stored as f16 scalars
+//
+// Int4 decode rule: raw nibble in [0,15], q = int(raw) - 8.
+// Assumes the common coop tile sizes (COOP_K=16, COOP_N=64).
+layout(local_size_x_id = 0, local_size_y = 1, local_size_z = 1) in;
+
+layout(constant_id = 3) const uint COOP_K = 16;
+layout(constant_id = 4) const uint COOP_N = 64;
+
+layout(std430, binding = 0) readonly buffer WeightBuffer {
+    uint Wp[]; // packed int4 (raw)
+};
+
+layout(std430, binding = 1) readonly buffer MetaBuffer {
+    uint Meta[]; // packFloat2x16(scale_f16, offset_f16)
+};
+
+layout(std430, binding = 2) writeonly buffer DstBuffer {
+    float16_t Dst[];
+};
+
+layout(push_constant) uniform PushConsts {
+    uint K;
+    uint N;
+    uint padK;
+    uint padN;
+    uint blockSize;
+} pc;
+
+void main() {
+    const uint tileN = gl_WorkGroupID.x;
+    const uint tileK = gl_WorkGroupID.y;
+    const uint tid = gl_LocalInvocationID.x;
+
+    const uint safeBlockSize = max(pc.blockSize, 1u);
+    const uint Kblocks = (pc.K + safeBlockSize - 1u) / safeBlockSize;
+    const uint K8 = pc.K / 8u;
+
+    const uint tileKBase = tileK * COOP_K;
+    const uint tileKLast = tileKBase + COOP_K - 1u;
+    const bool useTwoBlocks = (safeBlockSize >= COOP_K) && ((tileKBase / safeBlockSize) != (tileKLast / safeBlockSize));
+    const uint blkA = tileKBase / safeBlockSize;
+    const uint blkB = tileKLast / safeBlockSize;
+
+    const uint tilesN = pc.padN / COOP_N;
+    const uint dstTileOffsetScalar = (tileK * tilesN + tileN) * (COOP_K * COOP_N);
+
+    if (tid >= COOP_N) {
+        return;
+    }
+
+    const uint gn = tileN * COOP_N + tid;
+
+    float16_t sA = 0.0hf;
+    float16_t zA = 0.0hf;
+    float16_t sB = 0.0hf;
+    float16_t zB = 0.0hf;
+    if (gn < pc.N) {
+        vec2 soA = unpackFloat2x16(Meta[gn * Kblocks + blkA]);
+        sA = float16_t(soA.x);
+        zA = float16_t(soA.y);
+        if (useTwoBlocks) {
+            vec2 soB = unpackFloat2x16(Meta[gn * Kblocks + blkB]);
+            sB = float16_t(soB.x);
+            zB = float16_t(soB.y);
+        }
+    }
+
+    const uint gkBase = tileKBase;
+    const uint baseW = gn * K8 + (gkBase / 8u);
+    uint w0 = 0u;
+    uint w1 = 0u;
+    if (gn < pc.N) {
+        if (gkBase + 0u < pc.K) w0 = Wp[baseW + 0u];
+        if (gkBase + 8u < pc.K) w1 = Wp[baseW + 1u];
+    }
+
+    for (uint kInTile = 0u; kInTile < COOP_K; ++kInTile) {
+        const uint gk = gkBase + kInTile;
+        float16_t outVal = 0.0hf;
+
+        if (gn < pc.N && gk < pc.K) {
+            const uint packedW = (kInTile < 8u) ? w0 : w1;
+            const uint raw = (packedW >> ((kInTile & 7u) * 4u)) & 0xFu;
+            const int q = int(raw) - 8;
+
+            float16_t s = sA;
+            float16_t z = zA;
+            if (safeBlockSize >= COOP_K) {
+                if (useTwoBlocks && ((gk / safeBlockSize) != blkA)) {
+                    s = sB;
+                    z = zB;
+                }
+            } else {
+                const uint kb = gk / safeBlockSize;
+                vec2 so = unpackFloat2x16(Meta[gn * Kblocks + kb]);
+                s = float16_t(so.x);
+                z = float16_t(so.y);
+            }
+
+            outVal = float16_t(q) * s + z;
+        }
+
+        Dst[dstTileOffsetScalar + kInTile * COOP_N + tid] = outVal;
+    }
+}
