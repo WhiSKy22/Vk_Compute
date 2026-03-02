@@ -1,0 +1,117 @@
+#version 450
+
+// Dequantize int8 per-block weights stored as logical [N, K] (row-major) into coop-packed tiles.
+// Input:
+//   - Wp: packed int8x4 in int32 words, row-major by N then K/4
+//   - Meta: vec2(scale_fp32, offset_fp32), row-major [N, Kblocks]
+// Output:
+//   - Dst: coop-packed [Kt, Nt, COOP_K, COOP_N] stored as fp32 scalars
+layout(local_size_x_id = 0, local_size_y = 1, local_size_z = 1) in;
+
+layout(constant_id = 3) const uint COOP_K = 16;
+layout(constant_id = 4) const uint COOP_N = 64;
+
+layout(std430, binding = 0) readonly buffer WeightBuffer {
+    int Wp[]; // packed int8x4
+};
+
+layout(std430, binding = 1) readonly buffer MetaBuffer {
+    vec2 Meta[]; // (scale_fp32, offset_fp32)
+};
+
+layout(std430, binding = 2) writeonly buffer DstBuffer {
+    float Dst[];
+};
+
+layout(push_constant) uniform PushConsts {
+    uint K;
+    uint N;
+    uint padK;
+    uint padN;
+    uint blockSize;
+} pc;
+
+void main() {
+    const uint tileN = gl_WorkGroupID.x;
+    const uint tileK = gl_WorkGroupID.y;
+    const uint tid = gl_LocalInvocationID.x;
+
+    const uint safeBlockSize = max(pc.blockSize, 1u);
+    const uint Kblocks = (pc.K + safeBlockSize - 1u) / safeBlockSize;
+    const uint K4 = pc.K / 4u;
+
+    const uint tileKBase = tileK * COOP_K;
+    const uint tileKLast = tileKBase + COOP_K - 1u;
+    const bool useTwoBlocks = (safeBlockSize >= COOP_K) && ((tileKBase / safeBlockSize) != (tileKLast / safeBlockSize));
+    const uint blkA = tileKBase / safeBlockSize;
+    const uint blkB = tileKLast / safeBlockSize;
+
+    if (tid >= COOP_N) {
+        return;
+    }
+
+    const uint gn = tileN * COOP_N + tid;
+
+    const uint tilesN = pc.padN / COOP_N;
+    const uint dstTileOffsetScalar = (tileK * tilesN + tileN) * (COOP_K * COOP_N);
+
+    float sA = 0.0;
+    float zA = 0.0;
+    float sB = 0.0;
+    float zB = 0.0;
+    if (gn < pc.N) {
+        vec2 soA = Meta[gn * Kblocks + blkA];
+        sA = soA.x;
+        zA = soA.y;
+        if (useTwoBlocks) {
+            vec2 soB = Meta[gn * Kblocks + blkB];
+            sB = soB.x;
+            zB = soB.y;
+        }
+    }
+
+    const uint gkBase = tileKBase;
+    const uint baseW = gn * K4 + (gkBase / 4u);
+    int w0 = 0;
+    int w1 = 0;
+    int w2 = 0;
+    int w3 = 0;
+    if (gn < pc.N) {
+        if (gkBase + 0u < pc.K) w0 = Wp[baseW + 0u];
+        if (gkBase + 4u < pc.K) w1 = Wp[baseW + 1u];
+        if (gkBase + 8u < pc.K) w2 = Wp[baseW + 2u];
+        if (gkBase + 12u < pc.K) w3 = Wp[baseW + 3u];
+    }
+
+    for (uint kInTile = 0u; kInTile < COOP_K; ++kInTile) {
+        const uint gk = gkBase + kInTile;
+        float outVal = 0.0;
+
+        if (gn < pc.N && gk < pc.K) {
+            int packedW = w0;
+            if (kInTile >= 12u) packedW = w3;
+            else if (kInTile >= 8u) packedW = w2;
+            else if (kInTile >= 4u) packedW = w1;
+
+            const int q = bitfieldExtract(packedW, int((kInTile & 3u) * 8u), 8);
+
+            float s = sA;
+            float z = zA;
+            if (safeBlockSize >= COOP_K) {
+                if (useTwoBlocks && ((gk / safeBlockSize) != blkA)) {
+                    s = sB;
+                    z = zB;
+                }
+            } else {
+                const uint kb = gk / safeBlockSize;
+                vec2 so = Meta[gn * Kblocks + kb];
+                s = so.x;
+                z = so.y;
+            }
+
+            outVal = float(q) * s + z;
+        }
+
+        Dst[dstTileOffsetScalar + kInTile * COOP_N + tid] = outVal;
+    }
+}

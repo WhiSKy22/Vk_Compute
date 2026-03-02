@@ -95,6 +95,17 @@ static float roundToFp16(float v) {
     return halfToFloat(floatToHalf(v));
 }
 
+static Precision parsePrecisionMode(const char* arg) {
+    int bits = std::atoi(arg);
+    if (bits == 16) return Precision::FP16;
+    if (bits == 32) return Precision::FP32;
+    throw std::runtime_error("precision must be 16 or 32.");
+}
+
+static const char* precisionName(Precision precision) {
+    return precision == Precision::FP16 ? "FP16" : "FP32";
+}
+
 static int32_t packInt8x4(int8_t v0, int8_t v1, int8_t v2, int8_t v3) {
     uint32_t packed = static_cast<uint32_t>(static_cast<uint8_t>(v0)) |
         (static_cast<uint32_t>(static_cast<uint8_t>(v1)) << 8) |
@@ -194,6 +205,7 @@ int main(int argc, char** argv) {
         int warmup = 5;
         int verify = 1;
         uint32_t localSizeX = 64;
+        Precision precision = Precision::FP16;
 
         if (argc > 1) N = static_cast<uint32_t>(std::atoi(argv[1]));
         if (argc > 2) K = static_cast<uint32_t>(std::atoi(argv[2]));
@@ -203,6 +215,7 @@ int main(int argc, char** argv) {
         if (argc > 6) warmup = std::max(0, std::atoi(argv[6]));
         if (argc > 7) verify = std::atoi(argv[7]);
         if (argc > 8) localSizeX = static_cast<uint32_t>(std::max(1, std::atoi(argv[8])));
+        if (argc > 9) precision = parsePrecisionMode(argv[9]);
 
         const uint32_t COOP_K = 16;
         const uint32_t COOP_N = 64;
@@ -224,10 +237,11 @@ int main(int argc, char** argv) {
                   << " iters=" << iters
                   << " warmup=" << warmup
                   << " localSizeX=" << localSizeX
+                  << " precision=" << precisionName(precision)
                   << std::endl;
 
         VkContext ctx(false);
-        if (!ctx.supportsFP16()) {
+        if (precision == Precision::FP16 && !ctx.supportsFP16()) {
             std::cerr << "Device lacks FP16 support." << std::endl;
             return -1;
         }
@@ -251,7 +265,7 @@ int main(int argc, char** argv) {
         }
 
         Runtime runtime(ctx);
-        runtime.setPrecision(Precision::FP16);
+        runtime.setPrecision(precision);
         runtime.enableTimeProfile(true);
 
         TensorSpec specWp{"Wp", TensorScalarType::Int32, {useInt4 ? static_cast<uint32_t>(hostWpU32.size())
@@ -312,8 +326,9 @@ int main(int argc, char** argv) {
 
         double opMs = fetchOpMs(runtime, opName);
         size_t weightBytes = useInt4 ? (hostWpU32.size() * sizeof(uint32_t)) : (hostWpI32.size() * sizeof(int32_t));
-        size_t metaBytes = hostMeta.size() * sizeof(uint16_t);
-        size_t outBytes = static_cast<size_t>(padK) * static_cast<size_t>(padN) * sizeof(uint16_t);
+        size_t scalarBytes = precision == Precision::FP16 ? sizeof(uint16_t) : sizeof(float);
+        size_t metaBytes = hostMeta.size() * scalarBytes;
+        size_t outBytes = static_cast<size_t>(padK) * static_cast<size_t>(padN) * scalarBytes;
         double bwGBs = (weightBytes + metaBytes + outBytes) / (opMs * 1e6);
 
         std::cout << "Avg ms (end2end): " << avgMs << std::endl;
@@ -376,7 +391,10 @@ int main(int argc, char** argv) {
                         float scale = hostMeta[metaIdx + 0u];
                         float offset = hostMeta[metaIdx + 1u];
                         int q = useInt4 ? getQ4(gn, gk) : getQ8(gn, gk);
-                        float ref = roundToFp16(static_cast<float>(q) * scale + offset);
+                        float ref = static_cast<float>(q) * scale + offset;
+                        if (precision == Precision::FP16) {
+                            ref = roundToFp16(ref);
+                        }
 
                         float out = outCoop[base + static_cast<size_t>(kIn) * COOP_N + nIn];
                         double absErr = std::abs(static_cast<double>(out) - static_cast<double>(ref));
