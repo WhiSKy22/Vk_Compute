@@ -1,0 +1,43 @@
+#version 450
+#extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
+#extension GL_EXT_shader_16bit_storage : require
+
+layout(local_size_x_id = 0, local_size_y_id = 1, local_size_z_id = 2) in;
+
+layout(binding = 0) readonly buffer MatrixA {
+    float16_t A[];
+};
+
+// Static weight laid out as B[N, K] (row-major over N), produced on CPU at load time.
+layout(binding = 1) readonly buffer MatrixB_NK {
+    float16_t B[];
+};
+
+layout(binding = 2) writeonly buffer MatrixC {
+    float16_t C[];
+};
+
+layout(push_constant) uniform PushConstants {
+    uint M;
+    uint N;
+    uint K;
+} pc;
+
+void main() {
+    uint row = gl_GlobalInvocationID.y; // m
+    uint col = gl_GlobalInvocationID.x; // n
+
+    if (row >= pc.M || col >= pc.N) {
+        return;
+    }
+
+    uint aBase = row * pc.K;
+    uint bBase = col * pc.K;
+
+    float acc = 0.0;
+    for (uint k = 0; k < pc.K; ++k) {
+        acc = fma(float(A[aBase + k]), float(B[bBase + k]), acc);
+    }
+
+    C[row * pc.N + col] = float16_t(acc);
+}
