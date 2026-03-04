@@ -1,0 +1,83 @@
+#version 450
+#extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
+#extension GL_EXT_shader_16bit_storage : require
+
+layout(local_size_x_id = 0, local_size_y_id = 1, local_size_z_id = 2) in;
+
+layout(binding = 0) readonly buffer MatrixA {
+    float16_t A[];
+};
+
+// B is static weight packed on CPU as [N_block, K, 8].
+layout(binding = 1) readonly buffer MatrixB_NK {
+    float16_t B[];
+};
+
+layout(binding = 2) writeonly buffer MatrixC {
+    float16_t C[];
+};
+
+layout(push_constant) uniform PushConstants {
+    uint M;
+    uint N;
+    uint K;
+} pc;
+
+void main() {
+    uint row = gl_GlobalInvocationID.y;
+    uint nBlock = gl_GlobalInvocationID.x;
+    uint colBase = nBlock * 8u;
+
+    if (row >= pc.M || colBase >= pc.N) {
+        return;
+    }
+
+    uint aBase = row * pc.K;
+    uint bBlockBase = nBlock * pc.K * 8u;
+
+    float acc0 = 0.0;
+    float acc1 = 0.0;
+    float acc2 = 0.0;
+    float acc3 = 0.0;
+    float acc4 = 0.0;
+    float acc5 = 0.0;
+    float acc6 = 0.0;
+    float acc7 = 0.0;
+
+    for (uint k = 0; k < pc.K; ++k) {
+        float a = float(A[aBase + k]);
+        uint b = bBlockBase + k * 8u;
+        acc0 = fma(a, float(B[b + 0u]), acc0);
+        acc1 = fma(a, float(B[b + 1u]), acc1);
+        acc2 = fma(a, float(B[b + 2u]), acc2);
+        acc3 = fma(a, float(B[b + 3u]), acc3);
+        acc4 = fma(a, float(B[b + 4u]), acc4);
+        acc5 = fma(a, float(B[b + 5u]), acc5);
+        acc6 = fma(a, float(B[b + 6u]), acc6);
+        acc7 = fma(a, float(B[b + 7u]), acc7);
+    }
+
+    uint cBase = row * pc.N + colBase;
+    C[cBase + 0u] = float16_t(acc0);
+    if (colBase + 1u < pc.N) {
+        C[cBase + 1u] = float16_t(acc1);
+    }
+    if (colBase + 2u < pc.N) {
+        C[cBase + 2u] = float16_t(acc2);
+    }
+    if (colBase + 3u < pc.N) {
+        C[cBase + 3u] = float16_t(acc3);
+    }
+    if (colBase + 4u < pc.N) {
+        C[cBase + 4u] = float16_t(acc4);
+    }
+    if (colBase + 5u < pc.N) {
+        C[cBase + 5u] = float16_t(acc5);
+    }
+    if (colBase + 6u < pc.N) {
+        C[cBase + 6u] = float16_t(acc6);
+    }
+    if (colBase + 7u < pc.N) {
+        C[cBase + 7u] = float16_t(acc7);
+    }
+}

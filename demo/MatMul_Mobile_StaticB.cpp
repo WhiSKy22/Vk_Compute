@@ -34,6 +34,12 @@ struct VerifyStats {
     float worstRef{0.0f};
 };
 
+struct KernelConfig {
+    uint32_t colsPerThread{4};
+    std::string shaderName{"matmul_mobile_ntk_cpt4"};
+    std::string opName{"matmul_mobile_ntk_cpt4"};
+};
+
 uint32_t parseU32Arg(int argc, char** argv, int index, uint32_t defaultValue) {
     if (index >= argc) {
         return defaultValue;
@@ -73,6 +79,23 @@ std::vector<float> reorderB_KN_to_NK(const std::vector<float>& bKN, uint32_t K, 
         }
     }
     return bNK;
+}
+
+std::vector<float> reorderB_KN_to_NK_Block(const std::vector<float>& bKN,
+                                           uint32_t K,
+                                           uint32_t N,
+                                           uint32_t blockCols) {
+    uint32_t nBlocks = UP_DIV(N, blockCols);
+    std::vector<float> packed(static_cast<size_t>(nBlocks) * K * blockCols, 0.0f);
+    for (uint32_t n = 0; n < N; ++n) {
+        uint32_t block = n / blockCols;
+        uint32_t lane = n % blockCols;
+        for (uint32_t k = 0; k < K; ++k) {
+            size_t dst = (static_cast<size_t>(block) * K + k) * blockCols + lane;
+            packed[dst] = bKN[static_cast<size_t>(k) * N + n];
+        }
+    }
+    return packed;
 }
 
 double findOpTimeMs(const std::vector<PerfStats>& stats, const std::string& opName) {
@@ -132,13 +155,14 @@ VerifyStats verifySampled(const std::vector<float>& aMK,
 
 void printUsage() {
     std::cout
-        << "Usage: ./MatMul_Mobile_StaticB [M K N [iters] [warmup] [verify] [localX] [localY] [samples]]\n"
+        << "Usage: ./MatMul_Mobile_StaticB [M K N [iters] [warmup] [verify] [localX] [localY] [samples] [colsPerThread]]\n"
         << "  M,K,N    : GEMM shape (A[M,K] * B[K,N] = C[M,N])\n"
         << "  iters    : benchmark iterations (default 20)\n"
         << "  warmup   : warmup iterations (default 3)\n"
         << "  verify   : 0/1 sampled verification (default 1)\n"
         << "  localX/Y : workgroup size (default 8x8)\n"
-        << "  samples  : sampled verify points (default 256)\n";
+        << "  samples  : sampled verify points (default 256)\n"
+        << "  colsPerThread: 1(naive) / 4 / 8 (default 4)\n";
 }
 
 } // namespace
@@ -161,6 +185,25 @@ int main(int argc, char** argv) {
         uint32_t localX = std::max<uint32_t>(1, parseU32Arg(argc, argv, 7, 8));
         uint32_t localY = std::max<uint32_t>(1, parseU32Arg(argc, argv, 8, 8));
         uint32_t sampleCount = std::max<uint32_t>(1, parseU32Arg(argc, argv, 9, 256));
+        uint32_t colsPerThread = parseU32Arg(argc, argv, 10, 4);
+        if (colsPerThread != 1 && colsPerThread != 4 && colsPerThread != 8) {
+            std::cerr << "Unsupported colsPerThread=" << colsPerThread
+                      << ", fallback to 4." << std::endl;
+            colsPerThread = 4;
+        }
+
+        KernelConfig kernel;
+        kernel.colsPerThread = colsPerThread;
+        if (colsPerThread == 1) {
+            kernel.shaderName = "matmul_mobile_ntk_naive";
+            kernel.opName = "matmul_mobile_ntk_naive";
+        } else if (colsPerThread == 4) {
+            kernel.shaderName = "matmul_mobile_ntk_cpt4";
+            kernel.opName = "matmul_mobile_ntk_cpt4";
+        } else {
+            kernel.shaderName = "matmul_mobile_ntk_cpt8";
+            kernel.opName = "matmul_mobile_ntk_cpt8";
+        }
 
         VkContext ctx(false);
         if (!ctx.supportsFP16()) {
@@ -171,8 +214,16 @@ int main(int argc, char** argv) {
         std::cout << "MatMul Mobile Static-B Demo (Naive, FP16)\n";
         std::cout << "Shape: A[" << dims.M << "," << dims.K << "] * B[" << dims.K << "," << dims.N
                   << "] -> C[" << dims.M << "," << dims.N << "]\n";
-        std::cout << "Weight layout on GPU: B_NK[" << dims.N << "," << dims.K << "]\n";
-        std::cout << "Dispatch: group=(" << UP_DIV(dims.N, localX) << ", " << UP_DIV(dims.M, localY)
+        if (kernel.colsPerThread == 1) {
+            std::cout << "Weight layout on GPU: B_NK[" << dims.N << "," << dims.K << "]\n";
+        } else {
+            std::cout << "Weight layout on GPU: B_NK_Block[ceil(N/" << kernel.colsPerThread
+                      << "), K, " << kernel.colsPerThread << "]\n";
+        }
+        uint32_t dispatchCols = UP_DIV(dims.N, kernel.colsPerThread);
+        std::cout << "Kernel: " << kernel.shaderName
+                  << ", colsPerThread=" << kernel.colsPerThread << "\n";
+        std::cout << "Dispatch: group=(" << UP_DIV(dispatchCols, localX) << ", " << UP_DIV(dims.M, localY)
                   << ", 1), local=(" << localX << ", " << localY << ", 1)\n";
 
         std::vector<float> hostA(static_cast<size_t>(dims.M) * dims.K);
@@ -188,17 +239,26 @@ int main(int argc, char** argv) {
         }
 
         auto reorderStart = std::chrono::high_resolution_clock::now();
-        std::vector<float> hostB_NK = reorderB_KN_to_NK(hostB_KN, dims.K, dims.N);
+        std::vector<float> hostB_NK;
+        if (kernel.colsPerThread == 1) {
+            hostB_NK = reorderB_KN_to_NK(hostB_KN, dims.K, dims.N);
+        } else {
+            hostB_NK = reorderB_KN_to_NK_Block(hostB_KN, dims.K, dims.N, kernel.colsPerThread);
+        }
         auto reorderEnd = std::chrono::high_resolution_clock::now();
         double reorderMs = std::chrono::duration<double, std::milli>(reorderEnd - reorderStart).count();
-        std::cout << "CPU reorder B(K,N)->B(N,K): " << reorderMs << " ms\n";
+        if (kernel.colsPerThread == 1) {
+            std::cout << "CPU reorder B(K,N)->B(N,K): " << reorderMs << " ms\n";
+        } else {
+            std::cout << "CPU reorder B(K,N)->B(blocked): " << reorderMs << " ms\n";
+        }
 
         Runtime runtime(ctx);
         runtime.setPrecision(Precision::FP16);
         runtime.enableTimeProfile(true);
 
         TensorSpec specA{"A", TensorScalarType::Float32, {dims.M, dims.K}, TensorUsage::Input};
-        TensorSpec specB{"B_NK", TensorScalarType::Float32, {dims.N, dims.K}, TensorUsage::Input};
+        TensorSpec specB{"B_NK", TensorScalarType::Float32, {static_cast<uint32_t>(hostB_NK.size())}, TensorUsage::Input};
         TensorSpec specC{"C", TensorScalarType::Float32, {dims.M, dims.N}, TensorUsage::Output};
 
         Tensor* tA = runtime.createTensor(specA);
@@ -217,14 +277,13 @@ int main(int argc, char** argv) {
         std::vector<uint8_t> pcData(sizeof(pc));
         std::memcpy(pcData.data(), &pc, sizeof(pc));
 
-        const std::string opName = "matmul_mobile_ntk_naive";
         ComputeOpSpec opSpec{
-            opName,
+            kernel.opName,
             "shaders/spv",
-            "matmul_mobile_ntk_naive",
+            kernel.shaderName,
             {tA, tB},
             {tC},
-            {UP_DIV(dims.N, localX), UP_DIV(dims.M, localY), 1},
+            {UP_DIV(dispatchCols, localX), UP_DIV(dims.M, localY), 1},
             pcData,
             {localX, localY, 1},
         };
@@ -249,7 +308,7 @@ int main(int argc, char** argv) {
         double gflopsWall =
             (2.0 * static_cast<double>(dims.M) * dims.N * dims.K) / (avgWallMs * 1e6);
 
-        double gpuOpMs = findOpTimeMs(runtime.getPerfStats(), opName);
+        double gpuOpMs = findOpTimeMs(runtime.getPerfStats(), kernel.opName);
         double gflopsGpu = 0.0;
         if (gpuOpMs > 0.0) {
             gflopsGpu = (2.0 * static_cast<double>(dims.M) * dims.N * dims.K) / (gpuOpMs * 1e6);
