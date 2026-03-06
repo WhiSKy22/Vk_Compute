@@ -2,7 +2,7 @@
 #extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
 #extension GL_EXT_shader_16bit_storage : require
 
-// One workgroup computes one 64x64 output tile.
+// One workgroup computes one 64x32 output tile.
 // This kernel assumes subgroup/workgroup width is 64.
 layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
 
@@ -11,7 +11,7 @@ layout(binding = 0) readonly buffer MatrixA {
     float16_t A[];
 };
 
-// B is packed as [K_tiles, N_tiles, 16, 64], tile-local row-major.
+// B is packed as [K_tiles, N_tiles, 16, 32], tile-local row-major.
 layout(binding = 1) readonly buffer MatrixB {
     float16_t B[];
 };
@@ -28,7 +28,7 @@ layout(push_constant) uniform PushConstants {
 } pc;
 
 const uint TILE_M = 64;
-const uint TILE_N = 64;
+const uint TILE_N = 32;
 const uint TILE_K = 16;
 
 shared float16_t sB[TILE_K * TILE_N];
@@ -56,8 +56,7 @@ void main() {
         // Cooperative load of current B tile into shared memory.
         const uint tileIdxB = t * tilesN + wgCol;
         const uint baseB = tileIdxB * (TILE_K * TILE_N);
-        for (uint k = 0; k < TILE_K; ++k) {
-            const uint idx = k * TILE_N + lane;
+        for (uint idx = lane; idx < TILE_K * TILE_N; idx += TILE_M) {
             sB[idx] = B[baseB + idx];
         }
         barrier();

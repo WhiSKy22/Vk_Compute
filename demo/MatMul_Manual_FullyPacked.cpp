@@ -83,6 +83,7 @@ static CaseResult runCase(const VkContext& ctx,
                           const std::vector<float>& hostB_packed,
                           uint32_t M, uint32_t N, uint32_t K,
                           uint32_t padM, uint32_t padN, uint32_t padK,
+                          uint32_t tileM, uint32_t tileN,
                           int iterations,
                           Shape3D localSize) {
     Runtime runtime(ctx);
@@ -115,7 +116,7 @@ static CaseResult runCase(const VkContext& ctx,
         shaderName,
         {tA, tB},
         {tC},
-        {padN / 64, padM / 64, 1},
+        {padN / tileN, padM / tileM, 1},
         pcData,
         localSize
     };
@@ -197,11 +198,13 @@ int main(int argc, char** argv) {
         if (iterations <= 0) iterations = 20;
 
         const uint32_t TILE_M = 64;
-        const uint32_t TILE_N = 64;
+        const uint32_t TILE_N_MANUAL = 32;
+        const uint32_t TILE_N_COOP = 64;
         const uint32_t TILE_K = 16;
 
         uint32_t padM = alignTo(M, TILE_M);
-        uint32_t padN = alignTo(N, TILE_N);
+        // Keep padN aligned to coop tile width so both manual/cooperative paths are valid.
+        uint32_t padN = alignTo(N, TILE_N_COOP);
         uint32_t padK = alignTo(K, TILE_K);
 
         uint32_t subgroupSize = ctx.getSubgroupSize();
@@ -222,18 +225,20 @@ int main(int argc, char** argv) {
         for (auto& v : hostA_raw) v = dis(gen);
         for (auto& v : hostB_raw) v = dis(gen);
 
-        std::cout << "Packing A/B on CPU..." << std::endl;
+        std::cout << "Packing A/B(manual) on CPU..." << std::endl;
         std::vector<float> hostA_packed = packMatrixA_Coop(hostA_raw, M, K, padM, padK, TILE_M, TILE_K);
-        std::vector<float> hostB_packed = packMatrixB_Coop_KN(hostB_raw, K, N, padK, padN, TILE_K, TILE_N);
+        std::vector<float> hostB_packed_manual =
+            packMatrixB_Coop_KN(hostB_raw, K, N, padK, padN, TILE_K, TILE_N_MANUAL);
 
         std::cout << "Running manual shader..." << std::endl;
         CaseResult manual = runCase(ctx,
                                     "matmul_manual_fully_packed",
                                     "matmul_manual_fully_packed",
                                     hostA_packed,
-                                    hostB_packed,
+                                    hostB_packed_manual,
                                     M, N, K,
                                     padM, padN, padK,
+                                    TILE_M, TILE_N_MANUAL,
                                     iterations,
                                     {0, 0, 0});
 
@@ -243,14 +248,18 @@ int main(int argc, char** argv) {
         std::cout << std::endl;
 
         if (ctx.supportsCoopMat()) {
+            std::cout << "Packing B(coop baseline) on CPU..." << std::endl;
+            std::vector<float> hostB_packed_coop =
+                packMatrixB_Coop_KN(hostB_raw, K, N, padK, padN, TILE_K, TILE_N_COOP);
             std::cout << "Running cooperative-matrix baseline..." << std::endl;
             CaseResult coop = runCase(ctx,
                                       "matmul_coop_fully_packed",
                                       "matmul_coop_fully_packed",
                                       hostA_packed,
-                                      hostB_packed,
+                                      hostB_packed_coop,
                                       M, N, K,
                                       padM, padN, padK,
+                                      TILE_M, TILE_N_COOP,
                                       iterations,
                                       {subgroupSize, 1, 1});
 
