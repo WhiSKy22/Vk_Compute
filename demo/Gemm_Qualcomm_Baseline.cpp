@@ -276,7 +276,8 @@ bool verifySparseLayout(Runtime& runtime,
                         Tensor& B,
                         Tensor& C,
                         const GemmDims& dims,
-                        bool reorderedAB) {
+                        bool reorderedA,
+                        bool reorderedB) {
     const size_t sizeA = static_cast<size_t>(dims.M) * dims.K;
     const size_t sizeB = static_cast<size_t>(dims.N) * dims.K;
     const size_t sizeC = static_cast<size_t>(dims.M) * dims.N;
@@ -291,7 +292,7 @@ bool verifySparseLayout(Runtime& runtime,
     for (uint32_t m = 0; m < dims.M; ++m) {
         float v = static_cast<float>(static_cast<int>(m % 23) - 11) / 8.0f;
         uint16_t h = floatToHalf(v);
-        if (reorderedAB) {
+        if (reorderedA) {
             aSparse[static_cast<size_t>(pivotK) * dims.M + m] = h;
         } else {
             aSparse[static_cast<size_t>(m) * dims.K + pivotK] = h;
@@ -301,7 +302,7 @@ bool verifySparseLayout(Runtime& runtime,
     for (uint32_t n = 0; n < dims.N; ++n) {
         float v = static_cast<float>(static_cast<int>(n % 19) - 9) / 7.0f;
         uint16_t h = floatToHalf(v);
-        if (reorderedAB) {
+        if (reorderedB) {
             bSparse[static_cast<size_t>(pivotK) * dims.N + n] = h;
         } else {
             bSparse[static_cast<size_t>(n) * dims.K + pivotK] = h;
@@ -416,9 +417,10 @@ int main(int argc, char** argv) {
 
         std::cout << "=== GEMM Baseline (Qualcomm Mobile) ===" << std::endl;
         std::cout << "M=" << opt.dims.M << ", N=" << opt.dims.N << ", K=" << opt.dims.K << std::endl;
-        bool reorderedAB = (opt.kernelMode == 3);
-        if (reorderedAB) {
-            std::cout << "Layout: A row-major [K,M], B row-major [K,N], C row-major [M,N]" << std::endl;
+        bool reorderedA = false;
+        bool reorderedB = (opt.kernelMode == 3);
+        if (opt.kernelMode == 3) {
+            std::cout << "Layout: A row-major [M,K], B row-major [K,N], C row-major [M,N]" << std::endl;
         } else {
             std::cout << "Layout: A row-major [M,K], B col-major [N,K], C row-major [M,N]" << std::endl;
         }
@@ -440,11 +442,11 @@ int main(int argc, char** argv) {
         runtime.enableTimeProfile(true);
 
         TensorSpec specA{"A", TensorScalarType::Float32,
-                         reorderedAB ? std::vector<uint32_t>{opt.dims.K, opt.dims.M}
+                         reorderedA ? std::vector<uint32_t>{opt.dims.K, opt.dims.M}
                                      : std::vector<uint32_t>{opt.dims.M, opt.dims.K},
                          TensorUsage::Input};
         TensorSpec specB{"B", TensorScalarType::Float32,
-                         reorderedAB ? std::vector<uint32_t>{opt.dims.K, opt.dims.N}
+                         reorderedB ? std::vector<uint32_t>{opt.dims.K, opt.dims.N}
                                      : std::vector<uint32_t>{opt.dims.N, opt.dims.K},
                          TensorUsage::Input};
         TensorSpec specC{"C", TensorScalarType::Float32, {opt.dims.M, opt.dims.N}, TensorUsage::Output};
@@ -501,8 +503,8 @@ int main(int argc, char** argv) {
         std::vector<uint16_t> aHalf;
         std::vector<uint16_t> bHalf;
         fillInputsFp16(opt.dims, aHalf, bHalf);
-        std::vector<uint16_t> aUpload = reorderedAB ? reorderA_MK_to_KM(aHalf, opt.dims) : aHalf;
-        std::vector<uint16_t> bUpload = reorderedAB ? reorderB_NK_to_KN(bHalf, opt.dims) : bHalf;
+        std::vector<uint16_t> aUpload = reorderedA ? reorderA_MK_to_KM(aHalf, opt.dims) : aHalf;
+        std::vector<uint16_t> bUpload = reorderedB ? reorderB_NK_to_KN(bHalf, opt.dims) : bHalf;
         runtime.loadInput(*A, aUpload.data(), aUpload.size() * sizeof(uint16_t));
         runtime.loadInput(*B, bUpload.data(), bUpload.size() * sizeof(uint16_t));
 
@@ -542,7 +544,7 @@ int main(int argc, char** argv) {
 
         bool passed = true;
         if (opt.verifyMode == 1) {
-            passed = verifySparseLayout(runtime, *A, *B, *C, opt.dims, reorderedAB);
+            passed = verifySparseLayout(runtime, *A, *B, *C, opt.dims, reorderedA, reorderedB);
         } else if (opt.verifyMode == 2) {
             passed = verifySampled(cHost, aHalf, bHalf, opt.dims, opt.sampleCount);
         } else if (opt.verifyMode == 3) {

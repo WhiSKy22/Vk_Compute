@@ -7,7 +7,7 @@
 // Specialized for fixed shape:
 // M = N = K = 2560
 // Input layouts:
-//   A: [K, M] row-major
+//   A: [M, K] row-major
 //   B: [K, N] row-major
 // Output:
 //   C: [M, N] row-major
@@ -53,10 +53,10 @@ void main() {
         // B[k, n], contiguous across lanes.
         float b = float(B[k * N_FIXED + n]);
 
-        // Lanes 0..3 load A[k, mBase + i], then broadcast to all lanes.
+        // Lanes 0..3 load A[mBase + i, k], then broadcast to all lanes.
         float aLane = 0.0;
         if (lane < 4u) {
-            aLane = float(A[k * M_FIXED + (mBase + lane)]);
+            aLane = float(A[(mBase + lane) * K_FIXED + k]);
         }
         float a0 = subgroupBroadcast(aLane, 0u);
         float a1 = subgroupBroadcast(aLane, 1u);
