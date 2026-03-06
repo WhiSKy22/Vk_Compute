@@ -1,0 +1,76 @@
+#version 450
+#extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
+#extension GL_EXT_shader_16bit_storage : require
+#extension GL_KHR_shader_subgroup_basic : require
+#extension GL_KHR_shader_subgroup_ballot : require
+
+// Specialized for fixed shape:
+// M = N = K = 2560
+// Input layouts:
+//   A: [K, M] row-major
+//   B: [K, N] row-major
+// Output:
+//   C: [M, N] row-major
+// Workgroup:
+//   local_size = (64, 1, 1), one subgroup
+//   each WG computes 4 rows x 64 cols
+layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+
+layout(binding = 0) readonly buffer MatrixA {
+    float16_t A[];
+};
+
+layout(binding = 1) readonly buffer MatrixB {
+    float16_t B[];
+};
+
+layout(binding = 2) writeonly buffer MatrixC {
+    float16_t C[];
+};
+
+layout(push_constant) uniform PushConstants {
+    uint M;
+    uint N;
+    uint K;
+} pc;
+
+void main() {
+    const uint M_FIXED = 2560u;
+    const uint N_FIXED = 2560u;
+    const uint K_FIXED = 2560u;
+
+    const uint lane = gl_LocalInvocationID.x; // 0..63
+
+    const uint mBase = gl_WorkGroupID.y * 4u;
+    const uint n = gl_WorkGroupID.x * 64u + lane;
+
+    float acc0 = 0.0;
+    float acc1 = 0.0;
+    float acc2 = 0.0;
+    float acc3 = 0.0;
+
+    for (uint k = 0u; k < K_FIXED; ++k) {
+        // B[k, n], contiguous across lanes.
+        float b = float(B[k * N_FIXED + n]);
+
+        // Lanes 0..3 load A[k, mBase + i], then broadcast to all lanes.
+        float aLane = 0.0;
+        if (lane < 4u) {
+            aLane = float(A[k * M_FIXED + (mBase + lane)]);
+        }
+        float a0 = subgroupBroadcast(aLane, 0u);
+        float a1 = subgroupBroadcast(aLane, 1u);
+        float a2 = subgroupBroadcast(aLane, 2u);
+        float a3 = subgroupBroadcast(aLane, 3u);
+
+        acc0 += a0 * b;
+        acc1 += a1 * b;
+        acc2 += a2 * b;
+        acc3 += a3 * b;
+    }
+
+    C[(mBase + 0u) * N_FIXED + n] = float16_t(acc0);
+    C[(mBase + 1u) * N_FIXED + n] = float16_t(acc1);
+    C[(mBase + 2u) * N_FIXED + n] = float16_t(acc2);
+    C[(mBase + 3u) * N_FIXED + n] = float16_t(acc3);
+}

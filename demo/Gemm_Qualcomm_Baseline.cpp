@@ -30,6 +30,7 @@ struct Options {
     int warmup = 2;
     int verifyMode = 1;      // 0: off, 1: sparse-layout, 2: sampled-numeric, 3: full-numeric
     int sampleCount = 256;   // valid when verifyMode=2
+    int kernelMode = 3;      // 0: naive, 1: shared-tiled, 2: regblk4x4, 3: reorder-sg64
     uint32_t localX = 16;
     uint32_t localY = 16;
 };
@@ -137,6 +138,26 @@ void fillInputsFp16(const GemmDims& dims, std::vector<uint16_t>& aHalf, std::vec
             bHalf[static_cast<size_t>(n) * dims.K + k] = floatToHalf(v);
         }
     }
+}
+
+std::vector<uint16_t> reorderA_MK_to_KM(const std::vector<uint16_t>& aMK, const GemmDims& dims) {
+    std::vector<uint16_t> aKM(static_cast<size_t>(dims.K) * dims.M);
+    for (uint32_t m = 0; m < dims.M; ++m) {
+        for (uint32_t k = 0; k < dims.K; ++k) {
+            aKM[static_cast<size_t>(k) * dims.M + m] = aMK[static_cast<size_t>(m) * dims.K + k];
+        }
+    }
+    return aKM;
+}
+
+std::vector<uint16_t> reorderB_NK_to_KN(const std::vector<uint16_t>& bNK, const GemmDims& dims) {
+    std::vector<uint16_t> bKN(static_cast<size_t>(dims.K) * dims.N);
+    for (uint32_t n = 0; n < dims.N; ++n) {
+        for (uint32_t k = 0; k < dims.K; ++k) {
+            bKN[static_cast<size_t>(k) * dims.N + n] = bNK[static_cast<size_t>(n) * dims.K + k];
+        }
+    }
+    return bKN;
 }
 
 float dotReference(const std::vector<uint16_t>& aHalf,
@@ -254,7 +275,8 @@ bool verifySparseLayout(Runtime& runtime,
                         Tensor& A,
                         Tensor& B,
                         Tensor& C,
-                        const GemmDims& dims) {
+                        const GemmDims& dims,
+                        bool reorderedAB) {
     const size_t sizeA = static_cast<size_t>(dims.M) * dims.K;
     const size_t sizeB = static_cast<size_t>(dims.N) * dims.K;
     const size_t sizeC = static_cast<size_t>(dims.M) * dims.N;
@@ -269,13 +291,21 @@ bool verifySparseLayout(Runtime& runtime,
     for (uint32_t m = 0; m < dims.M; ++m) {
         float v = static_cast<float>(static_cast<int>(m % 23) - 11) / 8.0f;
         uint16_t h = floatToHalf(v);
-        aSparse[static_cast<size_t>(m) * dims.K + pivotK] = h;
+        if (reorderedAB) {
+            aSparse[static_cast<size_t>(pivotK) * dims.M + m] = h;
+        } else {
+            aSparse[static_cast<size_t>(m) * dims.K + pivotK] = h;
+        }
         rowFactors[m] = halfToFloat(h);
     }
     for (uint32_t n = 0; n < dims.N; ++n) {
         float v = static_cast<float>(static_cast<int>(n % 19) - 9) / 7.0f;
         uint16_t h = floatToHalf(v);
-        bSparse[static_cast<size_t>(n) * dims.K + pivotK] = h;
+        if (reorderedAB) {
+            bSparse[static_cast<size_t>(pivotK) * dims.N + n] = h;
+        } else {
+            bSparse[static_cast<size_t>(n) * dims.K + pivotK] = h;
+        }
         colFactors[n] = halfToFloat(h);
     }
 
@@ -329,9 +359,11 @@ bool verifySparseLayout(Runtime& runtime,
 }
 
 void printUsage() {
-    std::cout << "Usage: ./Gemm_Qualcomm_Baseline [M N K [iters] [warmup] [verifyMode] [sampleCount]]\n"
+    std::cout << "Usage: ./Gemm_Qualcomm_Baseline [M N K [iters] [warmup] [verifyMode] [sampleCount] [kernelMode]]\n"
               << "  verifyMode: 0=off, 1=sparse-layout(default), 2=sampled-numeric, 3=full-numeric\n"
-              << "  Defaults: M=N=K=2560, iters=10, warmup=2, verifyMode=1, sampleCount=256\n";
+              << "  kernelMode: 0=naive, 1=shared-tiled, 2=regblk4x4, 3=reorder-sg64(default)\n"
+              << "  Note: kernelMode=2/3 are specialized for M=N=K=2560\n"
+              << "  Defaults: M=N=K=2560, iters=10, warmup=2, verifyMode=1, sampleCount=256, kernelMode=3\n";
 }
 
 Options parseOptions(int argc, char** argv) {
@@ -357,7 +389,11 @@ Options parseOptions(int argc, char** argv) {
     if (argc >= 8) {
         opt.sampleCount = std::stoi(argv[7]);
     }
-    if (opt.iterations <= 0 || opt.warmup < 0 || opt.verifyMode < 0 || opt.verifyMode > 3 || opt.sampleCount <= 0) {
+    if (argc >= 9) {
+        opt.kernelMode = std::stoi(argv[8]);
+    }
+    if (opt.iterations <= 0 || opt.warmup < 0 || opt.verifyMode < 0 || opt.verifyMode > 3 ||
+        opt.sampleCount <= 0 || opt.kernelMode < 0 || opt.kernelMode > 3) {
         throw std::runtime_error("Invalid options.");
     }
     return opt;
@@ -368,6 +404,10 @@ Options parseOptions(int argc, char** argv) {
 int main(int argc, char** argv) {
     try {
         Options opt = parseOptions(argc, argv);
+        if ((opt.kernelMode == 2 || opt.kernelMode == 3) &&
+            (opt.dims.M != 2560u || opt.dims.N != 2560u || opt.dims.K != 2560u)) {
+            throw std::runtime_error("kernelMode=2/3 only supports M=N=K=2560.");
+        }
 
         VkContext ctx(false);
         if (!ctx.supportsFP16()) {
@@ -376,7 +416,21 @@ int main(int argc, char** argv) {
 
         std::cout << "=== GEMM Baseline (Qualcomm Mobile) ===" << std::endl;
         std::cout << "M=" << opt.dims.M << ", N=" << opt.dims.N << ", K=" << opt.dims.K << std::endl;
-        std::cout << "Layout: A row-major [M,K], B col-major [N,K], C row-major [M,N]" << std::endl;
+        bool reorderedAB = (opt.kernelMode == 3);
+        if (reorderedAB) {
+            std::cout << "Layout: A row-major [K,M], B row-major [K,N], C row-major [M,N]" << std::endl;
+        } else {
+            std::cout << "Layout: A row-major [M,K], B col-major [N,K], C row-major [M,N]" << std::endl;
+        }
+        std::string kernelModeName = "naive";
+        if (opt.kernelMode == 1) {
+            kernelModeName = "shared-tiled";
+        } else if (opt.kernelMode == 2) {
+            kernelModeName = "regblk4x4";
+        } else if (opt.kernelMode == 3) {
+            kernelModeName = "reorder-sg64";
+        }
+        std::cout << "Kernel mode: " << kernelModeName << std::endl;
         std::cout << "Subgroup size: " << ctx.getSubgroupSize() << std::endl;
         std::cout << "CoopMat support: " << (ctx.supportsCoopMat() ? "Yes" : "No")
                   << " (not used in baseline)" << std::endl;
@@ -385,8 +439,14 @@ int main(int argc, char** argv) {
         runtime.setPrecision(Precision::FP16);
         runtime.enableTimeProfile(true);
 
-        TensorSpec specA{"A", TensorScalarType::Float32, {opt.dims.M, opt.dims.K}, TensorUsage::Input};
-        TensorSpec specB{"B", TensorScalarType::Float32, {opt.dims.N, opt.dims.K}, TensorUsage::Input};
+        TensorSpec specA{"A", TensorScalarType::Float32,
+                         reorderedAB ? std::vector<uint32_t>{opt.dims.K, opt.dims.M}
+                                     : std::vector<uint32_t>{opt.dims.M, opt.dims.K},
+                         TensorUsage::Input};
+        TensorSpec specB{"B", TensorScalarType::Float32,
+                         reorderedAB ? std::vector<uint32_t>{opt.dims.K, opt.dims.N}
+                                     : std::vector<uint32_t>{opt.dims.N, opt.dims.K},
+                         TensorUsage::Input};
         TensorSpec specC{"C", TensorScalarType::Float32, {opt.dims.M, opt.dims.N}, TensorUsage::Output};
 
         Tensor* A = runtime.createTensor(specA);
@@ -397,12 +457,35 @@ int main(int argc, char** argv) {
         std::memcpy(pushConstants.data(), &opt.dims, sizeof(GemmDims));
 
         Shape3D lSize{opt.localX, opt.localY, 1};
-        Shape3D gCount{UP_DIV(opt.dims.N, opt.localX), UP_DIV(opt.dims.M, opt.localY), 1};
+        std::string opName = "gemm_naive_colmajor_b";
+        std::string shaderName = "gemm_naive_colmajor_b";
+        if (opt.kernelMode == 1) {
+            lSize = {16, 16, 1};
+            opName = "gemm_shared_tiled_colmajor_b";
+            shaderName = "gemm_shared_tiled_colmajor_b";
+        } else if (opt.kernelMode == 2) {
+            lSize = {8, 8, 1};
+            opName = "gemm_regblk4x4_colmajor_b";
+            shaderName = "gemm_regblk4x4_colmajor_b";
+        } else if (opt.kernelMode == 3) {
+            lSize = {64, 1, 1};
+            opName = "gemm_reorder_sg64_colmajor_b";
+            shaderName = "gemm_reorder_sg64_colmajor_b";
+        }
+        uint32_t tileNPerWG = lSize.x;
+        uint32_t tileMPerWG = lSize.y;
+        if (opt.kernelMode == 2) {
+            tileNPerWG *= 4;
+            tileMPerWG *= 4;
+        } else if (opt.kernelMode == 3) {
+            tileMPerWG = 4;
+        }
+        Shape3D gCount{UP_DIV(opt.dims.N, tileNPerWG), UP_DIV(opt.dims.M, tileMPerWG), 1};
 
         ComputeOpSpec gemmSpec{
-            "gemm_naive_colmajor_b",
+            opName,
             "shaders/spv",
-            "gemm_naive_colmajor_b",
+            shaderName,
             {A, B},
             {C},
             gCount,
@@ -418,8 +501,10 @@ int main(int argc, char** argv) {
         std::vector<uint16_t> aHalf;
         std::vector<uint16_t> bHalf;
         fillInputsFp16(opt.dims, aHalf, bHalf);
-        runtime.loadInput(*A, aHalf.data(), aHalf.size() * sizeof(uint16_t));
-        runtime.loadInput(*B, bHalf.data(), bHalf.size() * sizeof(uint16_t));
+        std::vector<uint16_t> aUpload = reorderedAB ? reorderA_MK_to_KM(aHalf, opt.dims) : aHalf;
+        std::vector<uint16_t> bUpload = reorderedAB ? reorderB_NK_to_KN(bHalf, opt.dims) : bHalf;
+        runtime.loadInput(*A, aUpload.data(), aUpload.size() * sizeof(uint16_t));
+        runtime.loadInput(*B, bUpload.data(), bUpload.size() * sizeof(uint16_t));
 
         for (int i = 0; i < opt.warmup; ++i) {
             runtime.inference();
@@ -457,7 +542,7 @@ int main(int argc, char** argv) {
 
         bool passed = true;
         if (opt.verifyMode == 1) {
-            passed = verifySparseLayout(runtime, *A, *B, *C, opt.dims);
+            passed = verifySparseLayout(runtime, *A, *B, *C, opt.dims, reorderedAB);
         } else if (opt.verifyMode == 2) {
             passed = verifySampled(cHost, aHalf, bHalf, opt.dims, opt.sampleCount);
         } else if (opt.verifyMode == 3) {
