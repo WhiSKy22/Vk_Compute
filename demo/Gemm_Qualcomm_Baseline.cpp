@@ -480,7 +480,7 @@ int main(int argc, char** argv) {
             tileNPerWG *= 4;
             tileMPerWG *= 4;
         } else if (opt.kernelMode == 3) {
-            tileMPerWG = 4;
+            tileMPerWG = 16;
         }
         Shape3D gCount{UP_DIV(opt.dims.N, tileNPerWG), UP_DIV(opt.dims.M, tileMPerWG), 1};
 

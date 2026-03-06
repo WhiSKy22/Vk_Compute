@@ -13,7 +13,7 @@
 //   C: [M, N] row-major
 // Workgroup:
 //   local_size = (64, 1, 1), one subgroup
-//   each WG computes 4 rows x 64 cols
+//   each WG computes 16 rows x 64 cols
 layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
 
 layout(binding = 0) readonly buffer MatrixA {
@@ -41,36 +41,84 @@ void main() {
 
     const uint lane = gl_LocalInvocationID.x; // 0..63
 
-    const uint mBase = gl_WorkGroupID.y * 4u;
+    const uint mBase = gl_WorkGroupID.y * 16u;
     const uint n = gl_WorkGroupID.x * 64u + lane;
 
     float acc0 = 0.0;
     float acc1 = 0.0;
     float acc2 = 0.0;
     float acc3 = 0.0;
+    float acc4 = 0.0;
+    float acc5 = 0.0;
+    float acc6 = 0.0;
+    float acc7 = 0.0;
+    float acc8 = 0.0;
+    float acc9 = 0.0;
+    float acc10 = 0.0;
+    float acc11 = 0.0;
+    float acc12 = 0.0;
+    float acc13 = 0.0;
+    float acc14 = 0.0;
+    float acc15 = 0.0;
 
     for (uint k = 0u; k < K_FIXED; ++k) {
         // B[k, n], contiguous across lanes.
         float b = float(B[k * N_FIXED + n]);
 
-        // Lanes 0..3 load A[mBase + i, k], then broadcast to all lanes.
+        // Lanes 0..15 load A[mBase + i, k], then broadcast to all lanes.
         float aLane = 0.0;
-        if (lane < 4u) {
+        if (lane < 16u) {
             aLane = float(A[(mBase + lane) * K_FIXED + k]);
         }
         float a0 = subgroupBroadcast(aLane, 0u);
         float a1 = subgroupBroadcast(aLane, 1u);
         float a2 = subgroupBroadcast(aLane, 2u);
         float a3 = subgroupBroadcast(aLane, 3u);
+        float a4 = subgroupBroadcast(aLane, 4u);
+        float a5 = subgroupBroadcast(aLane, 5u);
+        float a6 = subgroupBroadcast(aLane, 6u);
+        float a7 = subgroupBroadcast(aLane, 7u);
+        float a8 = subgroupBroadcast(aLane, 8u);
+        float a9 = subgroupBroadcast(aLane, 9u);
+        float a10 = subgroupBroadcast(aLane, 10u);
+        float a11 = subgroupBroadcast(aLane, 11u);
+        float a12 = subgroupBroadcast(aLane, 12u);
+        float a13 = subgroupBroadcast(aLane, 13u);
+        float a14 = subgroupBroadcast(aLane, 14u);
+        float a15 = subgroupBroadcast(aLane, 15u);
 
         acc0 += a0 * b;
         acc1 += a1 * b;
         acc2 += a2 * b;
         acc3 += a3 * b;
+        acc4 += a4 * b;
+        acc5 += a5 * b;
+        acc6 += a6 * b;
+        acc7 += a7 * b;
+        acc8 += a8 * b;
+        acc9 += a9 * b;
+        acc10 += a10 * b;
+        acc11 += a11 * b;
+        acc12 += a12 * b;
+        acc13 += a13 * b;
+        acc14 += a14 * b;
+        acc15 += a15 * b;
     }
 
     C[(mBase + 0u) * N_FIXED + n] = float16_t(acc0);
     C[(mBase + 1u) * N_FIXED + n] = float16_t(acc1);
     C[(mBase + 2u) * N_FIXED + n] = float16_t(acc2);
     C[(mBase + 3u) * N_FIXED + n] = float16_t(acc3);
+    C[(mBase + 4u) * N_FIXED + n] = float16_t(acc4);
+    C[(mBase + 5u) * N_FIXED + n] = float16_t(acc5);
+    C[(mBase + 6u) * N_FIXED + n] = float16_t(acc6);
+    C[(mBase + 7u) * N_FIXED + n] = float16_t(acc7);
+    C[(mBase + 8u) * N_FIXED + n] = float16_t(acc8);
+    C[(mBase + 9u) * N_FIXED + n] = float16_t(acc9);
+    C[(mBase + 10u) * N_FIXED + n] = float16_t(acc10);
+    C[(mBase + 11u) * N_FIXED + n] = float16_t(acc11);
+    C[(mBase + 12u) * N_FIXED + n] = float16_t(acc12);
+    C[(mBase + 13u) * N_FIXED + n] = float16_t(acc13);
+    C[(mBase + 14u) * N_FIXED + n] = float16_t(acc14);
+    C[(mBase + 15u) * N_FIXED + n] = float16_t(acc15);
 }
