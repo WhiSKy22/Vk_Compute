@@ -415,6 +415,19 @@ void VkContext::checkCoopMatSupport(VkPhysicalDevice device) {
     return;
 }
 
+void VkContext::checkSubgroupExtendedTypesSupport(VkPhysicalDevice device) {
+    supportsSubgroupExtendedTypes_ = false;
+    auto getFeatures2 = loadGetPhysicalDeviceFeatures2(instance_);
+    if (!getFeatures2) return;
+
+    VkPhysicalDeviceVulkan12Features vk12 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES};
+    VkPhysicalDeviceFeatures2 features2{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2};
+    features2.pNext = &vk12;
+    getFeatures2(device, &features2);
+
+    supportsSubgroupExtendedTypes_ = (vk12.shaderSubgroupExtendedTypes == VK_TRUE);
+}
+
 void VkContext::pickPhysicalDevice() {
     uint32_t count = 0;
     vkEnumeratePhysicalDevices(instance_, &count, nullptr);
@@ -434,6 +447,7 @@ void VkContext::pickPhysicalDevice() {
             checkFP16Support(dev);
             checkInt8Support(dev);
             checkCoopMatSupport(dev);
+            checkSubgroupExtendedTypesSupport(dev);
             return;
         }
     }
@@ -479,6 +493,12 @@ void VkContext::createDevice() {
         }
     }
 
+    // Enable subgroup extended types when available so shaders can use
+    // subgroupBroadcast on float16_t directly.
+    if (supportsSubgroupExtendedTypes_) {
+        enabledVulkan12Features_.shaderSubgroupExtendedTypes = VK_TRUE;
+    }
+
     // --- Configure INT8 ---
     if (supportsInt8_) {
         if (int8ViaKHR_) {
@@ -494,7 +514,9 @@ void VkContext::createDevice() {
     }
 
     // Chain Core structs (if needed)
-    bool needCore12 = (supportsFP16_ && !fp16ViaKHR_) || (supportsInt8_ && !int8ViaKHR_);
+    bool needCore12 = (supportsFP16_ && !fp16ViaKHR_) ||
+                      (supportsInt8_ && !int8ViaKHR_) ||
+                      supportsSubgroupExtendedTypes_;
     bool needCore11 = (supportsFP16_ && !fp16ViaKHR_);
     if (needCore12) {
         enabledVulkan12Features_.pNext = pNextChain;

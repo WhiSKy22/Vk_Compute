@@ -46,6 +46,7 @@ private:
     void checkFP16Support(VkPhysicalDevice device);
     void checkInt8Support(VkPhysicalDevice device);
     void checkCoopMatSupport(VkPhysicalDevice device);
+    void checkSubgroupExtendedTypesSupport(VkPhysicalDevice device);
     VkPhysicalDevice physicalDevice_{VK_NULL_HANDLE};
     VkDevice device_{VK_NULL_HANDLE};
     QueueFamilyIndex queueFamilyIndex_{};
@@ -58,6 +59,7 @@ private:
     bool fp16ViaKHR_{false};
     bool supportsInt8_{false};
     bool int8ViaKHR_{false};
+    bool supportsSubgroupExtendedTypes_{false};
     // Store feature structs as members to ensure lifetime during device creation
     VkPhysicalDeviceVulkan11Features enabledVulkan11Features_{};
     VkPhysicalDeviceVulkan12Features enabledVulkan12Features_{};
