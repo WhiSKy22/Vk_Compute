@@ -24,6 +24,13 @@ struct GemmDims {
     uint32_t K = 2560;
 };
 
+struct GemmDimsWithK4Base {
+    uint32_t M = 2560;
+    uint32_t N = 2560;
+    uint32_t K = 2560;
+    uint32_t K4Base = 0;
+};
+
 struct Options {
     GemmDims dims{};
     int iterations = 10;
@@ -265,11 +272,24 @@ float dotReference(const std::vector<uint16_t>& aHalf,
     return halfToFloat(floatToHalf(sum));
 }
 
-double resolveRecordedOpMs(const std::vector<PerfStats>& stats, const std::string& opName) {
-    for (const auto& s : stats) {
-        if (s.name == opName) {
-            return s.durationMs;
+double resolveRecordedOpsMs(const std::vector<PerfStats>& stats,
+                            const std::vector<std::string>& opNames) {
+    if (opNames.empty()) {
+        return -1.0;
+    }
+    double totalMs = 0.0;
+    size_t foundCount = 0;
+    for (const auto& opName : opNames) {
+        for (const auto& s : stats) {
+            if (s.name == opName) {
+                totalMs += s.durationMs;
+                foundCount++;
+                break;
+            }
         }
+    }
+    if (foundCount > 0) {
+        return totalMs;
     }
     if (!stats.empty()) {
         return stats.front().durationMs;
@@ -656,21 +676,79 @@ int main(int argc, char** argv) {
             tileMPerWG = 16;
         }
         Shape3D gCount{UP_DIV(opt.dims.N, tileNPerWG), UP_DIV(opt.dims.M, tileMPerWG), 1};
-
-        ComputeOpSpec gemmSpec{
-            opName,
-            "shaders/spv",
-            shaderName,
-            {A, B},
-            {C},
-            gCount,
-            pushConstants,
-            lSize
+        std::vector<ComputeOp*> scheduledOps;
+        std::vector<std::string> timedOpNames;
+        auto createAndScheduleOp = [&](const ComputeOpSpec& spec) {
+            ComputeOp* op = runtime.createOp(spec);
+            scheduledOps.push_back(op);
+            timedOpNames.push_back(op->spec().name);
         };
-        ComputeOp* gemm = runtime.createOp(gemmSpec);
+
+        if (opt.kernelMode == 7) {
+            constexpr uint32_t kMainK4 = 512u; // 2048 / 4
+            const uint32_t kVec4 = opt.dims.K / 4u;
+
+            if (kVec4 >= kMainK4) {
+                ComputeOpSpec mainSpec{
+                    "gemm_regblk8x4_a64k4_bk4n32pack_main2048",
+                    "shaders/spv",
+                    "gemm_regblk8x4_a64k4_bk4n32pack_main2048",
+                    {A, B},
+                    {C},
+                    gCount,
+                    pushConstants,
+                    lSize
+                };
+                createAndScheduleOp(mainSpec);
+
+                if (kVec4 > kMainK4) {
+                    GemmDimsWithK4Base tailDims{opt.dims.M, opt.dims.N, opt.dims.K, kMainK4};
+                    std::vector<uint8_t> tailPushConstants(sizeof(GemmDimsWithK4Base));
+                    std::memcpy(tailPushConstants.data(), &tailDims, sizeof(GemmDimsWithK4Base));
+
+                    ComputeOpSpec tailSpec{
+                        "gemm_regblk8x4_a64k4_bk4n32pack_tail",
+                        "shaders/spv",
+                        "gemm_regblk8x4_a64k4_bk4n32pack_tail",
+                        {A, B, C},
+                        {},
+                        gCount,
+                        tailPushConstants,
+                        lSize
+                    };
+                    createAndScheduleOp(tailSpec);
+                }
+            } else {
+                ComputeOpSpec fallbackSpec{
+                    opName,
+                    "shaders/spv",
+                    shaderName,
+                    {A, B},
+                    {C},
+                    gCount,
+                    pushConstants,
+                    lSize
+                };
+                createAndScheduleOp(fallbackSpec);
+            }
+        } else {
+            ComputeOpSpec gemmSpec{
+                opName,
+                "shaders/spv",
+                shaderName,
+                {A, B},
+                {C},
+                gCount,
+                pushConstants,
+                lSize
+            };
+            createAndScheduleOp(gemmSpec);
+        }
 
         runtime.beginRecord();
-        runtime.enqueue(gemm);
+        for (const auto* op : scheduledOps) {
+            runtime.enqueue(op);
+        }
         runtime.endRecord();
 
         std::vector<uint16_t> aHalf;
@@ -704,7 +782,7 @@ int main(int argc, char** argv) {
         for (int i = 0; i < opt.iterations; ++i) {
             runtime.inference();
             auto stats = runtime.getPerfStats();
-            double opMs = resolveRecordedOpMs(stats, gemm->spec().name);
+            double opMs = resolveRecordedOpsMs(stats, timedOpNames);
             if (opMs >= 0.0) {
                 totalMs += opMs;
                 measured++;
