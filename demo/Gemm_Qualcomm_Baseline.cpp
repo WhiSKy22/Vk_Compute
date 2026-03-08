@@ -30,7 +30,7 @@ struct Options {
     int warmup = 2;
     int verifyMode = 1;      // 0: off, 1: sparse-layout, 2: sampled-numeric, 3: full-numeric
     int sampleCount = 256;   // valid when verifyMode=2
-    int kernelMode = 3;      // 0: naive, 1: shared-tiled, 2: regblk4x4, 3: reorder-sg64
+    int kernelMode = 4;      // 0: naive, 1: shared-tiled, 2: regblk4x4-colmajorB, 3: reorder-sg64, 4: regblk4x4-rowmajorB
     uint32_t localX = 16;
     uint32_t localY = 16;
 };
@@ -362,9 +362,9 @@ bool verifySparseLayout(Runtime& runtime,
 void printUsage() {
     std::cout << "Usage: ./Gemm_Qualcomm_Baseline [M N K [iters] [warmup] [verifyMode] [sampleCount] [kernelMode]]\n"
               << "  verifyMode: 0=off, 1=sparse-layout(default), 2=sampled-numeric, 3=full-numeric\n"
-              << "  kernelMode: 0=naive, 1=shared-tiled, 2=regblk4x4, 3=reorder-sg64(default)\n"
-              << "  Note: kernelMode=2/3 are specialized for M=N=K=2560\n"
-              << "  Defaults: M=N=K=2560, iters=10, warmup=2, verifyMode=1, sampleCount=256, kernelMode=3\n";
+              << "  kernelMode: 0=naive, 1=shared-tiled, 2=regblk4x4-colmajorB, 3=reorder-sg64, 4=regblk4x4-rowmajorB(default)\n"
+              << "  Note: kernelMode=2/3/4 are specialized for M=N=K=2560\n"
+              << "  Defaults: M=N=K=2560, iters=10, warmup=2, verifyMode=1, sampleCount=256, kernelMode=4\n";
 }
 
 Options parseOptions(int argc, char** argv) {
@@ -394,7 +394,7 @@ Options parseOptions(int argc, char** argv) {
         opt.kernelMode = std::stoi(argv[8]);
     }
     if (opt.iterations <= 0 || opt.warmup < 0 || opt.verifyMode < 0 || opt.verifyMode > 3 ||
-        opt.sampleCount <= 0 || opt.kernelMode < 0 || opt.kernelMode > 3) {
+        opt.sampleCount <= 0 || opt.kernelMode < 0 || opt.kernelMode > 4) {
         throw std::runtime_error("Invalid options.");
     }
     return opt;
@@ -405,9 +405,9 @@ Options parseOptions(int argc, char** argv) {
 int main(int argc, char** argv) {
     try {
         Options opt = parseOptions(argc, argv);
-        if ((opt.kernelMode == 2 || opt.kernelMode == 3) &&
+        if ((opt.kernelMode == 2 || opt.kernelMode == 3 || opt.kernelMode == 4) &&
             (opt.dims.M != 2560u || opt.dims.N != 2560u || opt.dims.K != 2560u)) {
-            throw std::runtime_error("kernelMode=2/3 only supports M=N=K=2560.");
+            throw std::runtime_error("kernelMode=2/3/4 only supports M=N=K=2560.");
         }
 
         VkContext ctx(false);
@@ -418,8 +418,8 @@ int main(int argc, char** argv) {
         std::cout << "=== GEMM Baseline (Qualcomm Mobile) ===" << std::endl;
         std::cout << "M=" << opt.dims.M << ", N=" << opt.dims.N << ", K=" << opt.dims.K << std::endl;
         bool reorderedA = false;
-        bool reorderedB = (opt.kernelMode == 3);
-        if (opt.kernelMode == 3) {
+        bool reorderedB = (opt.kernelMode == 3 || opt.kernelMode == 4);
+        if (opt.kernelMode == 3 || opt.kernelMode == 4) {
             std::cout << "Layout: A row-major [M,K], B row-major [K,N], C row-major [M,N]" << std::endl;
         } else {
             std::cout << "Layout: A row-major [M,K], B col-major [N,K], C row-major [M,N]" << std::endl;
@@ -428,9 +428,11 @@ int main(int argc, char** argv) {
         if (opt.kernelMode == 1) {
             kernelModeName = "shared-tiled";
         } else if (opt.kernelMode == 2) {
-            kernelModeName = "regblk4x4";
+            kernelModeName = "regblk4x4-colmajorB";
         } else if (opt.kernelMode == 3) {
             kernelModeName = "reorder-sg64";
+        } else if (opt.kernelMode == 4) {
+            kernelModeName = "regblk4x4-rowmajorB";
         }
         std::cout << "Kernel mode: " << kernelModeName << std::endl;
         std::cout << "Subgroup size: " << ctx.getSubgroupSize() << std::endl;
@@ -473,10 +475,14 @@ int main(int argc, char** argv) {
             lSize = {64, 1, 1};
             opName = "gemm_reorder_sg64_colmajor_b";
             shaderName = "gemm_reorder_sg64_colmajor_b";
+        } else if (opt.kernelMode == 4) {
+            lSize = {8, 8, 1};
+            opName = "gemm_regblk4x4_rowmajor_b";
+            shaderName = "gemm_regblk4x4_rowmajor_b";
         }
         uint32_t tileNPerWG = lSize.x;
         uint32_t tileMPerWG = lSize.y;
-        if (opt.kernelMode == 2) {
+        if (opt.kernelMode == 2 || opt.kernelMode == 4) {
             tileNPerWG *= 4;
             tileMPerWG *= 4;
         } else if (opt.kernelMode == 3) {
