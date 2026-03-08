@@ -13,11 +13,11 @@
 layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
 
 layout(binding = 0) readonly buffer MatrixA {
-    float16_t A[];
+    f16vec4 A4[];
 };
 
 layout(binding = 1) readonly buffer MatrixB {
-    float16_t B[];
+    f16vec4 B4[];
 };
 
 layout(binding = 2) writeonly buffer MatrixC {
@@ -34,6 +34,7 @@ void main() {
     const uint N_FIXED = 2560u;
     const uint N_VEC4 = N_FIXED / 4u;
     const uint K_FIXED = 2560u;
+    const uint K_VEC4 = K_FIXED / 4u;
 
     const uint lx = gl_LocalInvocationID.x;
     const uint ly = gl_LocalInvocationID.y;
@@ -47,9 +48,6 @@ void main() {
     const uint row3 = row0 + 3u;
 
     const uint col0 = blockCol + lx * 4u;
-    const uint col1 = col0 + 1u;
-    const uint col2 = col0 + 2u;
-    const uint col3 = col0 + 3u;
     const uint colVec = col0 / 4u;
 
     vec4 acc0 = vec4(0.0);
@@ -57,22 +55,24 @@ void main() {
     vec4 acc2 = vec4(0.0);
     vec4 acc3 = vec4(0.0);
 
-    for (uint k = 0u; k < K_FIXED; ++k) {
-        float a0 = float(A[row0 * K_FIXED + k]);
-        float a1 = float(A[row1 * K_FIXED + k]);
-        float a2 = float(A[row2 * K_FIXED + k]);
-        float a3 = float(A[row3 * K_FIXED + k]);
+    // K4 loop for vectorized A/B loads:
+    // each iter handles k, k+1, k+2, k+3.
+    for (uint k4 = 0u; k4 < K_VEC4; ++k4) {
+        f16vec4 a0v = A4[row0 * K_VEC4 + k4];
+        f16vec4 a1v = A4[row1 * K_VEC4 + k4];
+        f16vec4 a2v = A4[row2 * K_VEC4 + k4];
+        f16vec4 a3v = A4[row3 * K_VEC4 + k4];
 
-        // B is row-major [K, N]
-        vec4 b = vec4(float(B[k * N_FIXED + col0]),
-                      float(B[k * N_FIXED + col1]),
-                      float(B[k * N_FIXED + col2]),
-                      float(B[k * N_FIXED + col3]));
+        uint kBase = k4 * 4u;
+        vec4 b0 = vec4(B4[(kBase + 0u) * N_VEC4 + colVec]);
+        vec4 b1 = vec4(B4[(kBase + 1u) * N_VEC4 + colVec]);
+        vec4 b2 = vec4(B4[(kBase + 2u) * N_VEC4 + colVec]);
+        vec4 b3 = vec4(B4[(kBase + 3u) * N_VEC4 + colVec]);
 
-        acc0 += a0 * b;
-        acc1 += a1 * b;
-        acc2 += a2 * b;
-        acc3 += a3 * b;
+        acc0 += float(a0v.x) * b0 + float(a0v.y) * b1 + float(a0v.z) * b2 + float(a0v.w) * b3;
+        acc1 += float(a1v.x) * b0 + float(a1v.y) * b1 + float(a1v.z) * b2 + float(a1v.w) * b3;
+        acc2 += float(a2v.x) * b0 + float(a2v.y) * b1 + float(a2v.z) * b2 + float(a2v.w) * b3;
+        acc3 += float(a3v.x) * b0 + float(a3v.y) * b1 + float(a3v.z) * b2 + float(a3v.w) * b3;
     }
 
     C4[row0 * N_VEC4 + colVec] = f16vec4(acc0);
