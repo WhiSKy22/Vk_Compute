@@ -50,10 +50,10 @@ void main() {
     const uint col0 = blockCol + lx * 4u;
     const uint colVec = col0 / 4u;
 
-    vec4 acc0 = vec4(0.0);
-    vec4 acc1 = vec4(0.0);
-    vec4 acc2 = vec4(0.0);
-    vec4 acc3 = vec4(0.0);
+    f16vec4 acc0 = f16vec4(0.0hf);
+    f16vec4 acc1 = f16vec4(0.0hf);
+    f16vec4 acc2 = f16vec4(0.0hf);
+    f16vec4 acc3 = f16vec4(0.0hf);
 
     // K4 loop for vectorized A/B loads:
     // each iter handles k, k+1, k+2, k+3.
@@ -64,19 +64,19 @@ void main() {
         f16vec4 a3v = A4[row3 * K_VEC4 + k4];
 
         uint kBase = k4 * 4u;
-        vec4 b0 = vec4(B4[(kBase + 0u) * N_VEC4 + colVec]);
-        vec4 b1 = vec4(B4[(kBase + 1u) * N_VEC4 + colVec]);
-        vec4 b2 = vec4(B4[(kBase + 2u) * N_VEC4 + colVec]);
-        vec4 b3 = vec4(B4[(kBase + 3u) * N_VEC4 + colVec]);
+        f16vec4 b0 = B4[(kBase + 0u) * N_VEC4 + colVec];
+        f16vec4 b1 = B4[(kBase + 1u) * N_VEC4 + colVec];
+        f16vec4 b2 = B4[(kBase + 2u) * N_VEC4 + colVec];
+        f16vec4 b3 = B4[(kBase + 3u) * N_VEC4 + colVec];
 
-        acc0 += float(a0v.x) * b0 + float(a0v.y) * b1 + float(a0v.z) * b2 + float(a0v.w) * b3;
-        acc1 += float(a1v.x) * b0 + float(a1v.y) * b1 + float(a1v.z) * b2 + float(a1v.w) * b3;
-        acc2 += float(a2v.x) * b0 + float(a2v.y) * b1 + float(a2v.z) * b2 + float(a2v.w) * b3;
-        acc3 += float(a3v.x) * b0 + float(a3v.y) * b1 + float(a3v.z) * b2 + float(a3v.w) * b3;
+        acc0 += f16vec4(a0v.x) * b0 + f16vec4(a0v.y) * b1 + f16vec4(a0v.z) * b2 + f16vec4(a0v.w) * b3;
+        acc1 += f16vec4(a1v.x) * b0 + f16vec4(a1v.y) * b1 + f16vec4(a1v.z) * b2 + f16vec4(a1v.w) * b3;
+        acc2 += f16vec4(a2v.x) * b0 + f16vec4(a2v.y) * b1 + f16vec4(a2v.z) * b2 + f16vec4(a2v.w) * b3;
+        acc3 += f16vec4(a3v.x) * b0 + f16vec4(a3v.y) * b1 + f16vec4(a3v.z) * b2 + f16vec4(a3v.w) * b3;
     }
 
-    C4[row0 * N_VEC4 + colVec] = f16vec4(acc0);
-    C4[row1 * N_VEC4 + colVec] = f16vec4(acc1);
-    C4[row2 * N_VEC4 + colVec] = f16vec4(acc2);
-    C4[row3 * N_VEC4 + colVec] = f16vec4(acc3);
+    C4[row0 * N_VEC4 + colVec] = acc0;
+    C4[row1 * N_VEC4 + colVec] = acc1;
+    C4[row2 * N_VEC4 + colVec] = acc2;
+    C4[row3 * N_VEC4 + colVec] = acc3;
 }
