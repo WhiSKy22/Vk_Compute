@@ -4,8 +4,8 @@
 
 // One thread computes a 4x4 output tile in registers.
 // Workgroup 8x8 -> output tile 32x32.
-// Specialized for fixed shape:
-// M = N = K = 2560 (no boundary checks).
+// Specialized for aligned runtime shapes (no boundary checks).
+// Runtime M/N/K come from push constants.
 // Layout:
 //   A: [M, K] row-major
 //   B: [K/4, N/32, K4, N32] packed
@@ -31,11 +31,11 @@ layout(push_constant) uniform PushConstants {
 } pc;
 
 void main() {
-    const uint N_FIXED = 2560u;
+    const uint N_FIXED = pc.N;
     const uint N_VEC4 = N_FIXED / 4u;
     const uint N_BLOCK32 = N_FIXED / 32u;
     const uint N_VEC_PER_BLOCK32 = 8u;
-    const uint K_FIXED = 2560u;
+    const uint K_FIXED = pc.K;
     const uint K_VEC4 = K_FIXED / 4u;
 
     const uint lx = gl_LocalInvocationID.x;

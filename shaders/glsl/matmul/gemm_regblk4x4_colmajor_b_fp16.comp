@@ -4,8 +4,8 @@
 
 // One thread computes a 4x4 output tile in registers.
 // Workgroup 8x8 -> output tile 32x32.
-// This kernel is specialized for fixed shape:
-// M = N = K = 2560 (no boundary checks).
+// This kernel is specialized for aligned runtime shapes (no boundary checks).
+// Runtime M/N/K come from push constants.
 layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
 
 layout(binding = 0) readonly buffer MatrixA {
@@ -27,9 +27,9 @@ layout(push_constant) uniform PushConstants {
 } pc;
 
 void main() {
-    const uint M_FIXED = 2560u;
-    const uint N_FIXED = 2560u;
-    const uint K_FIXED = 2560u;
+    const uint M_FIXED = pc.M;
+    const uint N_FIXED = pc.N;
+    const uint K_FIXED = pc.K;
 
     const uint lx = gl_LocalInvocationID.x;
     const uint ly = gl_LocalInvocationID.y;

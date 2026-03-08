@@ -5,8 +5,8 @@
 #extension GL_KHR_shader_subgroup_ballot : require
 #extension GL_EXT_shader_subgroup_extended_types_float16 : require
 
-// Specialized for fixed shape:
-// M = N = K = 2560
+// Specialized for aligned runtime shapes (no boundary checks).
+// Runtime M/N/K come from push constants.
 // Input layouts:
 //   A: [M, K] row-major
 //   B: [K, N] row-major
@@ -36,14 +36,17 @@ layout(push_constant) uniform PushConstants {
 } pc;
 
 void main() {
-    const uint M_FIXED = 2560u;
-    const uint N_FIXED = 2560u;
-    const uint K_FIXED = 2560u;
+    const uint M_FIXED = pc.M;
+    const uint N_FIXED = pc.N;
+    const uint K_FIXED = pc.K;
 
     const uint lane = gl_LocalInvocationID.x; // 0..63
 
     const uint mBase = gl_WorkGroupID.y * 16u;
     const uint n = gl_WorkGroupID.x * 64u + lane;
+    if (n >= N_FIXED) {
+        return;
+    }
 
     float16_t acc0 = float16_t(0.0);
     float16_t acc1 = float16_t(0.0);

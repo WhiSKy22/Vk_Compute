@@ -457,7 +457,7 @@ void printUsage() {
     std::cout << "Usage: ./Gemm_Qualcomm_Baseline [M N K [kernelMode] [iters] [warmup] [verifyMode] [sampleCount]]\n"
               << "  verifyMode: 0=off, 1=sparse-layout(default), 2=sampled-numeric, 3=full-numeric\n"
               << "  kernelMode: 0=naive, 1=shared-tiled, 2=regblk4x4-colmajorB, 3=reorder-sg64, 4=regblk4x4-rowmajorB(default), 5=regblk4x4-rowmajorB-K4N32Pack, 6=regblk4x4-A32K4-BK4N32Pack, 7=regblk8x4-A64K4-BK4N32Pack, 8=regblk8x4-rowmajorB-noPack, 9=regblk8x4-A64K4-onlyPackA, 10=regblk8x4-BK4N32-onlyPackB\n"
-              << "  Note: kernelMode=2/3/4/5/6/7/8/9/10 are specialized for M=N=K=2560\n"
+              << "  Note: kernelMode=2/3/4/5/6/7/8/9/10 require aligned shapes: M%64==0, N%32==0, K%4==0\n"
               << "  Defaults: M=N=K=2560, kernelMode=4, iters=10, warmup=2, verifyMode=1, sampleCount=256\n";
 }
 
@@ -499,9 +499,9 @@ Options parseOptions(int argc, char** argv) {
 int main(int argc, char** argv) {
     try {
         Options opt = parseOptions(argc, argv);
-        if ((opt.kernelMode == 2 || opt.kernelMode == 3 || opt.kernelMode == 4 || opt.kernelMode == 5 || opt.kernelMode == 6 || opt.kernelMode == 7 || opt.kernelMode == 8 || opt.kernelMode == 9 || opt.kernelMode == 10) &&
-            (opt.dims.M != 2560u || opt.dims.N != 2560u || opt.dims.K != 2560u)) {
-            throw std::runtime_error("kernelMode=2/3/4/5/6/7/8/9/10 only supports M=N=K=2560.");
+        if (opt.kernelMode >= 2 && opt.kernelMode <= 10 &&
+            ((opt.dims.M % 64u) != 0u || (opt.dims.N % 32u) != 0u || (opt.dims.K % 4u) != 0u)) {
+            throw std::runtime_error("kernelMode=2/3/4/5/6/7/8/9/10 requires M%64==0, N%32==0, K%4==0.");
         }
 
         VkContext ctx(false);
