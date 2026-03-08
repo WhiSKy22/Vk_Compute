@@ -6,6 +6,8 @@
 // Workgroup 8x8 -> output tile 64x32.
 // Specialized for aligned runtime shapes (no boundary checks).
 // Runtime M/N/K come from push constants.
+// Hybrid K loop:
+//   static main block (K_BLOCK = 2048) + dynamic tail.
 // Layout:
 //   A: [M/64, K/4, M64, K4] packed
 //   B: [K/4, N/32, K4, N32] packed
@@ -30,6 +32,35 @@ layout(push_constant) uniform PushConstants {
     uint K;
 } pc;
 
+#define ACCUM_ONE_K4_STEP()                                                            \
+    {                                                                                  \
+        f16vec4 a0v = A4[aIterBase + 0u];                                              \
+        f16vec4 a1v = A4[aIterBase + 1u];                                              \
+        f16vec4 a2v = A4[aIterBase + 2u];                                              \
+        f16vec4 a3v = A4[aIterBase + 3u];                                              \
+        f16vec4 a4v = A4[aIterBase + 4u];                                              \
+        f16vec4 a5v = A4[aIterBase + 5u];                                              \
+        f16vec4 a6v = A4[aIterBase + 6u];                                              \
+        f16vec4 a7v = A4[aIterBase + 7u];                                              \
+                                                                                       \
+        f16vec4 b0 = B4[bIterBase + 0u * N_VEC_PER_BLOCK32 + nVecIn32];               \
+        f16vec4 b1 = B4[bIterBase + 1u * N_VEC_PER_BLOCK32 + nVecIn32];               \
+        f16vec4 b2 = B4[bIterBase + 2u * N_VEC_PER_BLOCK32 + nVecIn32];               \
+        f16vec4 b3 = B4[bIterBase + 3u * N_VEC_PER_BLOCK32 + nVecIn32];               \
+                                                                                       \
+        acc0 += f16vec4(a0v.x) * b0 + f16vec4(a0v.y) * b1 + f16vec4(a0v.z) * b2 + f16vec4(a0v.w) * b3; \
+        acc1 += f16vec4(a1v.x) * b0 + f16vec4(a1v.y) * b1 + f16vec4(a1v.z) * b2 + f16vec4(a1v.w) * b3; \
+        acc2 += f16vec4(a2v.x) * b0 + f16vec4(a2v.y) * b1 + f16vec4(a2v.z) * b2 + f16vec4(a2v.w) * b3; \
+        acc3 += f16vec4(a3v.x) * b0 + f16vec4(a3v.y) * b1 + f16vec4(a3v.z) * b2 + f16vec4(a3v.w) * b3; \
+        acc4 += f16vec4(a4v.x) * b0 + f16vec4(a4v.y) * b1 + f16vec4(a4v.z) * b2 + f16vec4(a4v.w) * b3; \
+        acc5 += f16vec4(a5v.x) * b0 + f16vec4(a5v.y) * b1 + f16vec4(a5v.z) * b2 + f16vec4(a5v.w) * b3; \
+        acc6 += f16vec4(a6v.x) * b0 + f16vec4(a6v.y) * b1 + f16vec4(a6v.z) * b2 + f16vec4(a6v.w) * b3; \
+        acc7 += f16vec4(a7v.x) * b0 + f16vec4(a7v.y) * b1 + f16vec4(a7v.z) * b2 + f16vec4(a7v.w) * b3; \
+                                                                                       \
+        aIterBase += 64u;                                                              \
+        bIterBase += bStepPerK4;                                                       \
+    }
+
 void main() {
     const uint N_FIXED = pc.N;
     const uint N_VEC4 = N_FIXED / 4u;
@@ -37,6 +68,7 @@ void main() {
     const uint N_VEC_PER_BLOCK32 = 8u;
     const uint K_FIXED = pc.K;
     const uint K_VEC4 = K_FIXED / 4u;
+    const uint K_BLOCK_VEC4 = 512u; // 2048 / 4
 
     const uint lx = gl_LocalInvocationID.x;
     const uint ly = gl_LocalInvocationID.y;
@@ -71,31 +103,22 @@ void main() {
     f16vec4 acc6 = f16vec4(0.0hf);
     f16vec4 acc7 = f16vec4(0.0hf);
 
-    for (uint k4 = 0u; k4 < K_VEC4; ++k4) {
-        uint aBase = (mOuter * K_VEC4 + k4) * 64u + rowIn64Base;
-        f16vec4 a0v = A4[aBase + 0u];
-        f16vec4 a1v = A4[aBase + 1u];
-        f16vec4 a2v = A4[aBase + 2u];
-        f16vec4 a3v = A4[aBase + 3u];
-        f16vec4 a4v = A4[aBase + 4u];
-        f16vec4 a5v = A4[aBase + 5u];
-        f16vec4 a6v = A4[aBase + 6u];
-        f16vec4 a7v = A4[aBase + 7u];
+    uint aIterBase = (mOuter * K_VEC4) * 64u + rowIn64Base;
+    uint bStepPerK4 = N_BLOCK32 * (4u * N_VEC_PER_BLOCK32);
+    uint bIterBase = nBlock32 * (4u * N_VEC_PER_BLOCK32);
 
-        uint bBase = (k4 * N_BLOCK32 + nBlock32) * (4u * N_VEC_PER_BLOCK32);
-        f16vec4 b0 = B4[bBase + 0u * N_VEC_PER_BLOCK32 + nVecIn32];
-        f16vec4 b1 = B4[bBase + 1u * N_VEC_PER_BLOCK32 + nVecIn32];
-        f16vec4 b2 = B4[bBase + 2u * N_VEC_PER_BLOCK32 + nVecIn32];
-        f16vec4 b3 = B4[bBase + 3u * N_VEC_PER_BLOCK32 + nVecIn32];
-
-        acc0 += f16vec4(a0v.x) * b0 + f16vec4(a0v.y) * b1 + f16vec4(a0v.z) * b2 + f16vec4(a0v.w) * b3;
-        acc1 += f16vec4(a1v.x) * b0 + f16vec4(a1v.y) * b1 + f16vec4(a1v.z) * b2 + f16vec4(a1v.w) * b3;
-        acc2 += f16vec4(a2v.x) * b0 + f16vec4(a2v.y) * b1 + f16vec4(a2v.z) * b2 + f16vec4(a2v.w) * b3;
-        acc3 += f16vec4(a3v.x) * b0 + f16vec4(a3v.y) * b1 + f16vec4(a3v.z) * b2 + f16vec4(a3v.w) * b3;
-        acc4 += f16vec4(a4v.x) * b0 + f16vec4(a4v.y) * b1 + f16vec4(a4v.z) * b2 + f16vec4(a4v.w) * b3;
-        acc5 += f16vec4(a5v.x) * b0 + f16vec4(a5v.y) * b1 + f16vec4(a5v.z) * b2 + f16vec4(a5v.w) * b3;
-        acc6 += f16vec4(a6v.x) * b0 + f16vec4(a6v.y) * b1 + f16vec4(a6v.z) * b2 + f16vec4(a6v.w) * b3;
-        acc7 += f16vec4(a7v.x) * b0 + f16vec4(a7v.y) * b1 + f16vec4(a7v.z) * b2 + f16vec4(a7v.w) * b3;
+    // Keep a fixed-size main loop for K>=2048 to preserve compile-time constants.
+    if (K_VEC4 >= K_BLOCK_VEC4) {
+        for (uint k4 = 0u; k4 < K_BLOCK_VEC4; ++k4) {
+            ACCUM_ONE_K4_STEP();
+        }
+        for (uint k4 = K_BLOCK_VEC4; k4 < K_VEC4; ++k4) {
+            ACCUM_ONE_K4_STEP();
+        }
+    } else {
+        for (uint k4 = 0u; k4 < K_VEC4; ++k4) {
+            ACCUM_ONE_K4_STEP();
+        }
     }
 
     C4[row0 * N_VEC4 + colVec] = acc0;
@@ -107,3 +130,5 @@ void main() {
     C4[row6 * N_VEC4 + colVec] = acc6;
     C4[row7 * N_VEC4 + colVec] = acc7;
 }
+
+#undef ACCUM_ONE_K4_STEP
