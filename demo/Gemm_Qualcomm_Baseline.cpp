@@ -30,9 +30,14 @@ struct Options {
     int warmup = 2;
     int verifyMode = 1;      // 0: off, 1: sparse-layout, 2: sampled-numeric, 3: full-numeric
     int sampleCount = 256;   // valid when verifyMode=2
-    int kernelMode = 5;      // 0: naive, 1: shared-tiled, 2: regblk4x4-colmajorB, 3: reorder-sg64, 4: regblk4x4-rowmajorB, 5: regblk4x4-rowmajorB-K4N32Pack
+    int kernelMode = 4;      // 0: naive, 1: shared-tiled, 2: regblk4x4-colmajorB, 3: reorder-sg64, 4: regblk4x4-rowmajorB, 5: regblk4x4-rowmajorB-K4N32Pack, 6: regblk4x4-A32K4-BK4N32Pack
     uint32_t localX = 16;
     uint32_t localY = 16;
+};
+
+enum class ALayoutMode {
+    MK = 0,      // [M, K], row-major
+    M32K4 = 1    // [M/32, K/4, 32, 4]
 };
 
 enum class BLayoutMode {
@@ -154,6 +159,32 @@ std::vector<uint16_t> reorderA_MK_to_KM(const std::vector<uint16_t>& aMK, const 
         }
     }
     return aKM;
+}
+
+size_t packedAIndexM32K4(const GemmDims& dims, uint32_t m, uint32_t k) {
+    const uint32_t M32 = 32u;
+    const uint32_t K4 = 4u;
+    const uint32_t mOuter = m / M32;
+    const uint32_t mIn32 = m % M32;
+    const uint32_t kOuter = k / K4;
+    const uint32_t kIn4 = k % K4;
+    const uint32_t kOuterCount = dims.K / K4;
+    return ((((static_cast<size_t>(mOuter) * kOuterCount) + kOuter) * M32 + mIn32) * K4 + kIn4);
+}
+
+std::vector<uint16_t> reorderA_MK_to_M32K4(const std::vector<uint16_t>& aMK, const GemmDims& dims) {
+    if (dims.M % 32u != 0u || dims.K % 4u != 0u) {
+        throw std::runtime_error("A M32K4 packing requires M % 32 == 0 and K % 4 == 0.");
+    }
+    std::vector<uint16_t> aPacked(static_cast<size_t>(dims.M) * dims.K);
+    for (uint32_t m = 0; m < dims.M; ++m) {
+        for (uint32_t k = 0; k < dims.K; ++k) {
+            size_t dst = packedAIndexM32K4(dims, m, k);
+            size_t src = static_cast<size_t>(m) * dims.K + k;
+            aPacked[dst] = aMK[src];
+        }
+    }
+    return aPacked;
 }
 
 std::vector<uint16_t> reorderB_NK_to_KN(const std::vector<uint16_t>& bNK, const GemmDims& dims) {
@@ -308,7 +339,7 @@ bool verifySparseLayout(Runtime& runtime,
                         Tensor& B,
                         Tensor& C,
                         const GemmDims& dims,
-                        bool reorderedA,
+                        ALayoutMode aLayout,
                         BLayoutMode bLayout) {
     const size_t sizeA = static_cast<size_t>(dims.M) * dims.K;
     const size_t sizeB = static_cast<size_t>(dims.N) * dims.K;
@@ -324,8 +355,8 @@ bool verifySparseLayout(Runtime& runtime,
     for (uint32_t m = 0; m < dims.M; ++m) {
         float v = static_cast<float>(static_cast<int>(m % 23) - 11) / 8.0f;
         uint16_t h = floatToHalf(v);
-        if (reorderedA) {
-            aSparse[static_cast<size_t>(pivotK) * dims.M + m] = h;
+        if (aLayout == ALayoutMode::M32K4) {
+            aSparse[packedAIndexM32K4(dims, m, pivotK)] = h;
         } else {
             aSparse[static_cast<size_t>(m) * dims.K + pivotK] = h;
         }
@@ -396,8 +427,8 @@ bool verifySparseLayout(Runtime& runtime,
 void printUsage() {
     std::cout << "Usage: ./Gemm_Qualcomm_Baseline [M N K [iters] [warmup] [verifyMode] [sampleCount] [kernelMode]]\n"
               << "  verifyMode: 0=off, 1=sparse-layout(default), 2=sampled-numeric, 3=full-numeric\n"
-              << "  kernelMode: 0=naive, 1=shared-tiled, 2=regblk4x4-colmajorB, 3=reorder-sg64, 4=regblk4x4-rowmajorB(default), 5=regblk4x4-rowmajorB-K4N32Pack\n"
-              << "  Note: kernelMode=2/3/4/5 are specialized for M=N=K=2560\n"
+              << "  kernelMode: 0=naive, 1=shared-tiled, 2=regblk4x4-colmajorB, 3=reorder-sg64, 4=regblk4x4-rowmajorB(default), 5=regblk4x4-rowmajorB-K4N32Pack, 6=regblk4x4-A32K4-BK4N32Pack\n"
+              << "  Note: kernelMode=2/3/4/5/6 are specialized for M=N=K=2560\n"
               << "  Defaults: M=N=K=2560, iters=10, warmup=2, verifyMode=1, sampleCount=256, kernelMode=4\n";
 }
 
@@ -428,7 +459,7 @@ Options parseOptions(int argc, char** argv) {
         opt.kernelMode = std::stoi(argv[8]);
     }
     if (opt.iterations <= 0 || opt.warmup < 0 || opt.verifyMode < 0 || opt.verifyMode > 3 ||
-        opt.sampleCount <= 0 || opt.kernelMode < 0 || opt.kernelMode > 5) {
+        opt.sampleCount <= 0 || opt.kernelMode < 0 || opt.kernelMode > 6) {
         throw std::runtime_error("Invalid options.");
     }
     return opt;
@@ -439,9 +470,9 @@ Options parseOptions(int argc, char** argv) {
 int main(int argc, char** argv) {
     try {
         Options opt = parseOptions(argc, argv);
-        if ((opt.kernelMode == 2 || opt.kernelMode == 3 || opt.kernelMode == 4 || opt.kernelMode == 5) &&
+        if ((opt.kernelMode == 2 || opt.kernelMode == 3 || opt.kernelMode == 4 || opt.kernelMode == 5 || opt.kernelMode == 6) &&
             (opt.dims.M != 2560u || opt.dims.N != 2560u || opt.dims.K != 2560u)) {
-            throw std::runtime_error("kernelMode=2/3/4/5 only supports M=N=K=2560.");
+            throw std::runtime_error("kernelMode=2/3/4/5/6 only supports M=N=K=2560.");
         }
 
         VkContext ctx(false);
@@ -451,17 +482,22 @@ int main(int argc, char** argv) {
 
         std::cout << "=== GEMM Baseline (Qualcomm Mobile) ===" << std::endl;
         std::cout << "M=" << opt.dims.M << ", N=" << opt.dims.N << ", K=" << opt.dims.K << std::endl;
-        bool reorderedA = false;
+        ALayoutMode aLayout = ALayoutMode::MK;
         BLayoutMode bLayout = BLayoutMode::NK;
         if (opt.kernelMode == 3 || opt.kernelMode == 4) {
             bLayout = BLayoutMode::KN;
         } else if (opt.kernelMode == 5) {
+            bLayout = BLayoutMode::K4N32;
+        } else if (opt.kernelMode == 6) {
+            aLayout = ALayoutMode::M32K4;
             bLayout = BLayoutMode::K4N32;
         }
         if (opt.kernelMode == 3 || opt.kernelMode == 4) {
             std::cout << "Layout: A row-major [M,K], B row-major [K,N], C row-major [M,N]" << std::endl;
         } else if (opt.kernelMode == 5) {
             std::cout << "Layout: A row-major [M,K], B packed [K/4, N/32, K4, N32], C row-major [M,N]" << std::endl;
+        } else if (opt.kernelMode == 6) {
+            std::cout << "Layout: A packed [M/32, K/4, M32, K4], B packed [K/4, N/32, K4, N32], C row-major [M,N]" << std::endl;
         } else {
             std::cout << "Layout: A row-major [M,K], B col-major [N,K], C row-major [M,N]" << std::endl;
         }
@@ -476,6 +512,8 @@ int main(int argc, char** argv) {
             kernelModeName = "regblk4x4-rowmajorB";
         } else if (opt.kernelMode == 5) {
             kernelModeName = "regblk4x4-rowmajorB-K4N32Pack";
+        } else if (opt.kernelMode == 6) {
+            kernelModeName = "regblk4x4-A32K4-BK4N32Pack";
         }
         std::cout << "Kernel mode: " << kernelModeName << std::endl;
         std::cout << "Subgroup size: " << ctx.getSubgroupSize() << std::endl;
@@ -486,10 +524,11 @@ int main(int argc, char** argv) {
         runtime.setPrecision(Precision::FP16);
         runtime.enableTimeProfile(true);
 
-        TensorSpec specA{"A", TensorScalarType::Float32,
-                         reorderedA ? std::vector<uint32_t>{opt.dims.K, opt.dims.M}
-                                     : std::vector<uint32_t>{opt.dims.M, opt.dims.K},
-                         TensorUsage::Input};
+        std::vector<uint32_t> shapeA = {opt.dims.M, opt.dims.K};
+        if (aLayout == ALayoutMode::M32K4) {
+            shapeA = {opt.dims.M / 32u, opt.dims.K / 4u, 32u, 4u};
+        }
+        TensorSpec specA{"A", TensorScalarType::Float32, shapeA, TensorUsage::Input};
         std::vector<uint32_t> shapeB = {opt.dims.N, opt.dims.K};
         if (bLayout == BLayoutMode::KN) {
             shapeB = {opt.dims.K, opt.dims.N};
@@ -529,10 +568,14 @@ int main(int argc, char** argv) {
             lSize = {8, 8, 1};
             opName = "gemm_regblk4x4_rowmajor_b_k4n32pack";
             shaderName = "gemm_regblk4x4_rowmajor_b_k4n32pack";
+        } else if (opt.kernelMode == 6) {
+            lSize = {8, 8, 1};
+            opName = "gemm_regblk4x4_a32k4_bk4n32pack";
+            shaderName = "gemm_regblk4x4_a32k4_bk4n32pack";
         }
         uint32_t tileNPerWG = lSize.x;
         uint32_t tileMPerWG = lSize.y;
-        if (opt.kernelMode == 2 || opt.kernelMode == 4 || opt.kernelMode == 5) {
+        if (opt.kernelMode == 2 || opt.kernelMode == 4 || opt.kernelMode == 5 || opt.kernelMode == 6) {
             tileNPerWG *= 4;
             tileMPerWG *= 4;
         } else if (opt.kernelMode == 3) {
@@ -559,7 +602,12 @@ int main(int argc, char** argv) {
         std::vector<uint16_t> aHalf;
         std::vector<uint16_t> bHalf;
         fillInputsFp16(opt.dims, aHalf, bHalf);
-        std::vector<uint16_t> aUpload = reorderedA ? reorderA_MK_to_KM(aHalf, opt.dims) : aHalf;
+        std::vector<uint16_t> aUpload;
+        if (aLayout == ALayoutMode::M32K4) {
+            aUpload = reorderA_MK_to_M32K4(aHalf, opt.dims);
+        } else {
+            aUpload = aHalf;
+        }
         std::vector<uint16_t> bUpload;
         if (bLayout == BLayoutMode::KN) {
             bUpload = reorderB_NK_to_KN(bHalf, opt.dims);
@@ -607,7 +655,7 @@ int main(int argc, char** argv) {
 
         bool passed = true;
         if (opt.verifyMode == 1) {
-            passed = verifySparseLayout(runtime, *A, *B, *C, opt.dims, reorderedA, bLayout);
+            passed = verifySparseLayout(runtime, *A, *B, *C, opt.dims, aLayout, bLayout);
         } else if (opt.verifyMode == 2) {
             passed = verifySampled(cHost, aHalf, bHalf, opt.dims, opt.sampleCount);
         } else if (opt.verifyMode == 3) {

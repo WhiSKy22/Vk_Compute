@@ -1,0 +1,95 @@
+#version 450
+#extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
+#extension GL_EXT_shader_16bit_storage : require
+
+// One thread computes a 4x4 output tile in registers.
+// Workgroup 8x8 -> output tile 32x32.
+// Specialized for fixed shape:
+// M = N = K = 2560 (no boundary checks).
+// Layout:
+//   A: [M/32, K/4, M32, K4] packed
+//   B: [K/4, N/32, K4, N32] packed
+//   C: [M, N] row-major
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+
+layout(binding = 0) readonly buffer MatrixA {
+    f16vec4 A4[];
+};
+
+layout(binding = 1) readonly buffer MatrixB {
+    f16vec4 B4[];
+};
+
+layout(binding = 2) writeonly buffer MatrixC {
+    f16vec4 C4[];
+};
+
+layout(push_constant) uniform PushConstants {
+    uint M;
+    uint N;
+    uint K;
+} pc;
+
+void main() {
+    const uint M_FIXED = 2560u;
+    const uint N_FIXED = 2560u;
+    const uint N_VEC4 = N_FIXED / 4u;
+    const uint N_BLOCK32 = N_FIXED / 32u;
+    const uint N_VEC_PER_BLOCK32 = 8u;
+    const uint K_FIXED = 2560u;
+    const uint K_VEC4 = K_FIXED / 4u;
+
+    const uint lx = gl_LocalInvocationID.x;
+    const uint ly = gl_LocalInvocationID.y;
+
+    const uint blockRow = gl_WorkGroupID.y * 32u;
+    const uint blockCol = gl_WorkGroupID.x * 32u;
+
+    const uint row0 = blockRow + ly * 4u;
+    const uint row1 = row0 + 1u;
+    const uint row2 = row0 + 2u;
+    const uint row3 = row0 + 3u;
+
+    const uint row0Outer = row0 / 32u;
+    const uint row1Outer = row1 / 32u;
+    const uint row2Outer = row2 / 32u;
+    const uint row3Outer = row3 / 32u;
+    const uint row0In32 = row0 % 32u;
+    const uint row1In32 = row1 % 32u;
+    const uint row2In32 = row2 % 32u;
+    const uint row3In32 = row3 % 32u;
+
+    const uint col0 = blockCol + lx * 4u;
+    const uint colVec = col0 / 4u;
+    const uint nBlock32 = colVec / N_VEC_PER_BLOCK32;
+    const uint nVecIn32 = colVec % N_VEC_PER_BLOCK32;
+
+    f16vec4 acc0 = f16vec4(0.0hf);
+    f16vec4 acc1 = f16vec4(0.0hf);
+    f16vec4 acc2 = f16vec4(0.0hf);
+    f16vec4 acc3 = f16vec4(0.0hf);
+
+    for (uint k4 = 0u; k4 < K_VEC4; ++k4) {
+        uint aBaseOuter = k4 * 32u;
+        f16vec4 a0v = A4[(row0Outer * K_VEC4) * 32u + aBaseOuter + row0In32];
+        f16vec4 a1v = A4[(row1Outer * K_VEC4) * 32u + aBaseOuter + row1In32];
+        f16vec4 a2v = A4[(row2Outer * K_VEC4) * 32u + aBaseOuter + row2In32];
+        f16vec4 a3v = A4[(row3Outer * K_VEC4) * 32u + aBaseOuter + row3In32];
+
+        uint bBase = (k4 * N_BLOCK32 + nBlock32) * (4u * N_VEC_PER_BLOCK32);
+        f16vec4 b0 = B4[bBase + 0u * N_VEC_PER_BLOCK32 + nVecIn32];
+        f16vec4 b1 = B4[bBase + 1u * N_VEC_PER_BLOCK32 + nVecIn32];
+        f16vec4 b2 = B4[bBase + 2u * N_VEC_PER_BLOCK32 + nVecIn32];
+        f16vec4 b3 = B4[bBase + 3u * N_VEC_PER_BLOCK32 + nVecIn32];
+
+        acc0 += f16vec4(a0v.x) * b0 + f16vec4(a0v.y) * b1 + f16vec4(a0v.z) * b2 + f16vec4(a0v.w) * b3;
+        acc1 += f16vec4(a1v.x) * b0 + f16vec4(a1v.y) * b1 + f16vec4(a1v.z) * b2 + f16vec4(a1v.w) * b3;
+        acc2 += f16vec4(a2v.x) * b0 + f16vec4(a2v.y) * b1 + f16vec4(a2v.z) * b2 + f16vec4(a2v.w) * b3;
+        acc3 += f16vec4(a3v.x) * b0 + f16vec4(a3v.y) * b1 + f16vec4(a3v.z) * b2 + f16vec4(a3v.w) * b3;
+    }
+
+    C4[row0 * N_VEC4 + colVec] = acc0;
+    C4[row1 * N_VEC4 + colVec] = acc1;
+    C4[row2 * N_VEC4 + colVec] = acc2;
+    C4[row3 * N_VEC4 + colVec] = acc3;
+}
