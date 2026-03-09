@@ -29,13 +29,23 @@ struct GemmDimsWithK4Base {
     uint32_t K4Base = 0;
 };
 
+struct GemmDimsWithMainBlocks {
+    uint32_t M = 2560;
+    uint32_t N = 2560;
+    uint32_t K = 2560;
+    uint32_t KBlock4096 = 0;
+    uint32_t KBlock2048 = 0;
+    uint32_t KBlock1024 = 0;
+    uint32_t KBlock512 = 0;
+};
+
 struct Options {
     GemmDims dims{};
     int iterations = 10;
     int warmup = 2;
     int verifyMode = 1;    // 0: off, 1: sparse-layout, 2: sampled-numeric, 3: full-numeric
     int sampleCount = 256; // used when verifyMode=2
-    int splitMode = 0;     // 0: auto(legacy), 1: single-kernel, 2: split(2048+tail), 3: split(2048*k_block_num+tail)
+    int splitMode = 0;     // 0:auto(legacy), 1:single, 2:2048+tail, 3:2048*k+tail, 4:4096/2048/1024/512+tail
 };
 
 uint16_t floatToHalf(float value) {
@@ -379,7 +389,7 @@ bool verifySparseLayout(Runtime& runtime, Tensor& A, Tensor& B, Tensor& C, const
 void printUsage() {
     std::cout << "Usage: ./Gemm_Qualcomm_Mode7 [M N K [splitMode] [iters] [warmup] [verifyMode] [sampleCount]]\n"
               << "  verifyMode: 0=off, 1=sparse-layout(default), 2=sampled-numeric, 3=full-numeric\n"
-              << "  splitMode: 0=auto(default, legacy split), 1=single-kernel, 2=split(main2048+tail), 3=split(main2048*k_block_num+tail)\n"
+              << "  splitMode: 0=auto(default, legacy split), 1=single-kernel, 2=split(main2048+tail), 3=split(main2048*k_block_num+tail), 4=split(main4096/2048/1024/512+tail)\n"
               << "  Note: requires aligned shapes: M%64==0, N%32==0, K%4==0\n"
               << "  Defaults: M=N=K=2560, iters=10, warmup=2, verifyMode=1, sampleCount=256, splitMode=0\n";
 }
@@ -411,7 +421,7 @@ Options parseOptions(int argc, char** argv) {
         opt.sampleCount = std::stoi(argv[8]);
     }
     if (opt.iterations <= 0 || opt.warmup < 0 || opt.verifyMode < 0 || opt.verifyMode > 3 ||
-        opt.sampleCount <= 0 || opt.splitMode < 0 || opt.splitMode > 3) {
+        opt.sampleCount <= 0 || opt.splitMode < 0 || opt.splitMode > 4) {
         throw std::runtime_error("Invalid options.");
     }
     return opt;
@@ -429,8 +439,13 @@ int main(int argc, char** argv) {
         constexpr uint32_t kMainK4 = 512u; // 2048 / 4
         const uint32_t kVec4 = opt.dims.K / 4u;
         bool useSplit = false;
-        bool useMultiBlockMain = false;
-        uint32_t kBlockNum = 0u;
+        bool useMultiBlockMain2048 = false;
+        bool useMultiLevelMain = false;
+        uint32_t kBlockNum2048 = 0u;
+        uint32_t kBlockNum4096 = 0u;
+        uint32_t kBlockNum1024 = 0u;
+        uint32_t kBlockNum512 = 0u;
+        uint32_t kMainCoveredK4 = 0u;
         if (opt.splitMode == 0) {
             useSplit = (kVec4 >= kMainK4);
         } else if (opt.splitMode == 1) {
@@ -440,13 +455,33 @@ int main(int argc, char** argv) {
                 throw std::runtime_error("splitMode=2 requires K>=2048.");
             }
             useSplit = true;
-        } else {
+        } else if (opt.splitMode == 3) {
             if (kVec4 < kMainK4) {
                 throw std::runtime_error("splitMode=3 requires K>=2048.");
             }
             useSplit = true;
-            useMultiBlockMain = true;
-            kBlockNum = kVec4 / kMainK4;
+            useMultiBlockMain2048 = true;
+            kBlockNum2048 = kVec4 / kMainK4;
+            kMainCoveredK4 = kBlockNum2048 * kMainK4;
+        } else {
+            // Hierarchical block decomposition:
+            // K = 4096 * b4096 + 2048 * b2048 + 1024 * b1024 + 512 * b512 + tail
+            useSplit = true;
+            useMultiLevelMain = true;
+            uint32_t remainK4 = kVec4;
+            constexpr uint32_t k4Per4096 = 1024u;
+            constexpr uint32_t k4Per2048 = 512u;
+            constexpr uint32_t k4Per1024 = 256u;
+            constexpr uint32_t k4Per512 = 128u;
+            kBlockNum4096 = remainK4 / k4Per4096;
+            remainK4 -= kBlockNum4096 * k4Per4096;
+            kBlockNum2048 = remainK4 / k4Per2048;
+            remainK4 -= kBlockNum2048 * k4Per2048;
+            kBlockNum1024 = remainK4 / k4Per1024;
+            remainK4 -= kBlockNum1024 * k4Per1024;
+            kBlockNum512 = remainK4 / k4Per512;
+            remainK4 -= kBlockNum512 * k4Per512;
+            kMainCoveredK4 = kVec4 - remainK4;
         }
 
         VkContext ctx(false);
@@ -460,17 +495,25 @@ int main(int argc, char** argv) {
         std::cout << "Layout: A packed [M/64, K/4, M64, K4], B packed [K/4, N/32, K4, N32], C row-major [M,N]"
                   << std::endl;
         std::string splitModeName = "single-kernel";
-        if (useSplit && useMultiBlockMain) {
+        if (useSplit && useMultiLevelMain) {
+            splitModeName = "split(main4096/2048/1024/512+tail)";
+        } else if (useSplit && useMultiBlockMain2048) {
             splitModeName = "split(main2048*k_block_num+tail)";
         } else if (useSplit) {
             splitModeName = "split(main2048+tail)";
         }
         std::cout << "Split mode: " << splitModeName << std::endl;
-        if (useMultiBlockMain) {
-            uint32_t k4Base = kBlockNum * kMainK4;
-            std::cout << "  k_block_num=" << kBlockNum
-                      << ", main_K=" << (k4Base * 4u)
-                      << ", tail_K=" << ((kVec4 - k4Base) * 4u) << std::endl;
+        if (useMultiBlockMain2048) {
+            std::cout << "  k_block_num_2048=" << kBlockNum2048
+                      << ", main_K=" << (kMainCoveredK4 * 4u)
+                      << ", tail_K=" << ((kVec4 - kMainCoveredK4) * 4u) << std::endl;
+        } else if (useMultiLevelMain) {
+            std::cout << "  k_block_num_4096=" << kBlockNum4096
+                      << ", k_block_num_2048=" << kBlockNum2048
+                      << ", k_block_num_1024=" << kBlockNum1024
+                      << ", k_block_num_512=" << kBlockNum512
+                      << ", main_K=" << (kMainCoveredK4 * 4u)
+                      << ", tail_K=" << ((kVec4 - kMainCoveredK4) * 4u) << std::endl;
         }
         std::cout << "Subgroup size: " << ctx.getSubgroupSize() << std::endl;
         std::cout << "CoopMat support: " << (ctx.supportsCoopMat() ? "Yes" : "No")
@@ -515,23 +558,53 @@ int main(int argc, char** argv) {
         };
 
         if (useSplit) {
-            std::string mainOpName = useMultiBlockMain ? "mode7_main2048xk" : "mode7_main2048";
-            std::string mainShaderName = useMultiBlockMain
-                ? "gemm_regblk8x4_a64k4_bk4n32pack_main2048xk"
-                : "gemm_regblk8x4_a64k4_bk4n32pack_main2048";
-            ComputeOpSpec mainSpec{
-                mainOpName,
-                "shaders/spv",
-                mainShaderName,
-                {A, B},
-                {C},
-                gCount,
-                basePushConstants,
-                lSize
-            };
-            createAndScheduleOp(mainSpec);
+            uint32_t tailK4Base = 0u;
+            if (useMultiLevelMain) {
+                tailK4Base = kMainCoveredK4;
+                if (kMainCoveredK4 > 0u) {
+                    GemmDimsWithMainBlocks mainDims{
+                        opt.dims.M,
+                        opt.dims.N,
+                        opt.dims.K,
+                        kBlockNum4096,
+                        kBlockNum2048,
+                        kBlockNum1024,
+                        kBlockNum512
+                    };
+                    std::vector<uint8_t> mainPushConstants(sizeof(GemmDimsWithMainBlocks));
+                    std::memcpy(mainPushConstants.data(), &mainDims, sizeof(GemmDimsWithMainBlocks));
 
-            const uint32_t tailK4Base = useMultiBlockMain ? (kBlockNum * kMainK4) : kMainK4;
+                    ComputeOpSpec mainSpec{
+                        "mode7_main_multi",
+                        "shaders/spv",
+                        "gemm_regblk8x4_a64k4_bk4n32pack_main_multi",
+                        {A, B},
+                        {C},
+                        gCount,
+                        mainPushConstants,
+                        lSize
+                    };
+                    createAndScheduleOp(mainSpec);
+                }
+            } else {
+                std::string mainOpName = useMultiBlockMain2048 ? "mode7_main2048xk" : "mode7_main2048";
+                std::string mainShaderName = useMultiBlockMain2048
+                    ? "gemm_regblk8x4_a64k4_bk4n32pack_main2048xk"
+                    : "gemm_regblk8x4_a64k4_bk4n32pack_main2048";
+                ComputeOpSpec mainSpec{
+                    mainOpName,
+                    "shaders/spv",
+                    mainShaderName,
+                    {A, B},
+                    {C},
+                    gCount,
+                    basePushConstants,
+                    lSize
+                };
+                createAndScheduleOp(mainSpec);
+                tailK4Base = useMultiBlockMain2048 ? kMainCoveredK4 : kMainK4;
+            }
+
             if (kVec4 > tailK4Base) {
                 GemmDimsWithK4Base tailDims{opt.dims.M, opt.dims.N, opt.dims.K, tailK4Base};
                 std::vector<uint8_t> tailPushConstants(sizeof(GemmDimsWithK4Base));
