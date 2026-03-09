@@ -39,13 +39,26 @@ struct GemmDimsWithMainBlocks {
     uint32_t KBlock512 = 0;
 };
 
+struct GemmDimsWithMainBlocksAndSmall {
+    uint32_t M = 2560;
+    uint32_t N = 2560;
+    uint32_t K = 2560;
+    uint32_t KBlock4096 = 0;
+    uint32_t KBlock2048 = 0;
+    uint32_t KBlock1024 = 0;
+    uint32_t KBlock512 = 0;
+    uint32_t KBlock256 = 0;
+    uint32_t KBlock128 = 0;
+    uint32_t KBlock64 = 0;
+};
+
 struct Options {
     GemmDims dims{};
     int iterations = 10;
     int warmup = 2;
     int verifyMode = 1;    // 0: off, 1: sparse-layout, 2: sampled-numeric, 3: full-numeric
     int sampleCount = 256; // used when verifyMode=2
-    int splitMode = 0;     // 0:auto(legacy), 1:single, 2:2048+tail, 3:2048*k+tail, 4:4096/2048/1024/512+tail
+    int splitMode = 0;     // 0:auto(legacy), 1:single, 2:2048+tail, 3:2048*k+tail, 4:4096..512+tail, 5:single-shader 4096..64+tail, 6:single-shader 2048*k+tail, 7:single-shader 4096..512+tail, 8/9/10/11: single-shader fixed 512/1024/2048/4096 block + tail
 };
 
 uint16_t floatToHalf(float value) {
@@ -389,7 +402,7 @@ bool verifySparseLayout(Runtime& runtime, Tensor& A, Tensor& B, Tensor& C, const
 void printUsage() {
     std::cout << "Usage: ./Gemm_Qualcomm_Mode7 [M N K [splitMode] [iters] [warmup] [verifyMode] [sampleCount]]\n"
               << "  verifyMode: 0=off, 1=sparse-layout(default), 2=sampled-numeric, 3=full-numeric\n"
-              << "  splitMode: 0=auto(default, legacy split), 1=single-kernel, 2=split(main2048+tail), 3=split(main2048*k_block_num+tail), 4=split(main4096/2048/1024/512+tail)\n"
+              << "  splitMode: 0=auto(default, legacy split), 1=single-kernel, 2=split(main2048+tail), 3=split(main2048*k_block_num+tail), 4=split(main4096/2048/1024/512+tail), 5=single-shader(main4096/2048/1024/512/256/128/64+tail), 6=single-shader(main2048*k_block_num+tail), 7=single-shader(main4096/2048/1024/512+tail), 8=single-shader(main512*k_block_num+tail), 9=single-shader(main1024*k_block_num+tail), 10=single-shader(main2048*k_block_num+tail,fixed), 11=single-shader(main4096*k_block_num+tail)\n"
               << "  Note: requires aligned shapes: M%64==0, N%32==0, K%4==0\n"
               << "  Defaults: M=N=K=2560, iters=10, warmup=2, verifyMode=1, sampleCount=256, splitMode=0\n";
 }
@@ -421,7 +434,7 @@ Options parseOptions(int argc, char** argv) {
         opt.sampleCount = std::stoi(argv[8]);
     }
     if (opt.iterations <= 0 || opt.warmup < 0 || opt.verifyMode < 0 || opt.verifyMode > 3 ||
-        opt.sampleCount <= 0 || opt.splitMode < 0 || opt.splitMode > 4) {
+        opt.sampleCount <= 0 || opt.splitMode < 0 || opt.splitMode > 11) {
         throw std::runtime_error("Invalid options.");
     }
     return opt;
@@ -441,10 +454,22 @@ int main(int argc, char** argv) {
         bool useSplit = false;
         bool useMultiBlockMain2048 = false;
         bool useMultiLevelMain = false;
+        bool useSingleShaderMultiLevel = false;
+        bool useSingleShader2048xk = false;
+        bool useSingleShaderMain4096To512 = false;
+        bool useSingleShaderFixedBlock = false;
+        uint32_t fixedBlockMainK = 0u;
+        uint32_t fixedBlockMainK4 = 0u;
+        uint32_t fixedBlockNum = 0u;
+        std::string fixedBlockShaderName;
+        std::string fixedBlockOpName;
         uint32_t kBlockNum2048 = 0u;
         uint32_t kBlockNum4096 = 0u;
         uint32_t kBlockNum1024 = 0u;
         uint32_t kBlockNum512 = 0u;
+        uint32_t kBlockNum256 = 0u;
+        uint32_t kBlockNum128 = 0u;
+        uint32_t kBlockNum64 = 0u;
         uint32_t kMainCoveredK4 = 0u;
         if (opt.splitMode == 0) {
             useSplit = (kVec4 >= kMainK4);
@@ -463,7 +488,7 @@ int main(int argc, char** argv) {
             useMultiBlockMain2048 = true;
             kBlockNum2048 = kVec4 / kMainK4;
             kMainCoveredK4 = kBlockNum2048 * kMainK4;
-        } else {
+        } else if (opt.splitMode == 4) {
             // Hierarchical block decomposition:
             // K = 4096 * b4096 + 2048 * b2048 + 1024 * b1024 + 512 * b512 + tail
             useSplit = true;
@@ -482,6 +507,85 @@ int main(int argc, char** argv) {
             kBlockNum512 = remainK4 / k4Per512;
             remainK4 -= kBlockNum512 * k4Per512;
             kMainCoveredK4 = kVec4 - remainK4;
+        } else if (opt.splitMode == 5) {
+            // Single-shader hierarchical decomposition:
+            // K = 4096*b4096 + 2048*b2048 + 1024*b1024 + 512*b512 + 256*b256 + 128*b128 + 64*b64 + tail
+            useSplit = false;
+            useSingleShaderMultiLevel = true;
+            uint32_t remainK4 = kVec4;
+            constexpr uint32_t k4Per4096 = 1024u;
+            constexpr uint32_t k4Per2048 = 512u;
+            constexpr uint32_t k4Per1024 = 256u;
+            constexpr uint32_t k4Per512 = 128u;
+            constexpr uint32_t k4Per256 = 64u;
+            constexpr uint32_t k4Per128 = 32u;
+            constexpr uint32_t k4Per64 = 16u;
+            kBlockNum4096 = remainK4 / k4Per4096;
+            remainK4 -= kBlockNum4096 * k4Per4096;
+            kBlockNum2048 = remainK4 / k4Per2048;
+            remainK4 -= kBlockNum2048 * k4Per2048;
+            kBlockNum1024 = remainK4 / k4Per1024;
+            remainK4 -= kBlockNum1024 * k4Per1024;
+            kBlockNum512 = remainK4 / k4Per512;
+            remainK4 -= kBlockNum512 * k4Per512;
+            kBlockNum256 = remainK4 / k4Per256;
+            remainK4 -= kBlockNum256 * k4Per256;
+            kBlockNum128 = remainK4 / k4Per128;
+            remainK4 -= kBlockNum128 * k4Per128;
+            kBlockNum64 = remainK4 / k4Per64;
+            remainK4 -= kBlockNum64 * k4Per64;
+            kMainCoveredK4 = kVec4 - remainK4;
+        } else if (opt.splitMode == 6) {
+            // Single-shader 2048-block decomposition:
+            // K = 2048 * k_block_num + tail
+            useSplit = false;
+            useSingleShader2048xk = true;
+            kBlockNum2048 = kVec4 / kMainK4;
+            kMainCoveredK4 = kBlockNum2048 * kMainK4;
+        } else if (opt.splitMode == 7) {
+            // Single-shader splitMode4-style decomposition:
+            // K = 4096 * b4096 + 2048 * b2048 + 1024 * b1024 + 512 * b512 + tail
+            useSplit = false;
+            useSingleShaderMain4096To512 = true;
+            uint32_t remainK4 = kVec4;
+            constexpr uint32_t k4Per4096 = 1024u;
+            constexpr uint32_t k4Per2048 = 512u;
+            constexpr uint32_t k4Per1024 = 256u;
+            constexpr uint32_t k4Per512 = 128u;
+            kBlockNum4096 = remainK4 / k4Per4096;
+            remainK4 -= kBlockNum4096 * k4Per4096;
+            kBlockNum2048 = remainK4 / k4Per2048;
+            remainK4 -= kBlockNum2048 * k4Per2048;
+            kBlockNum1024 = remainK4 / k4Per1024;
+            remainK4 -= kBlockNum1024 * k4Per1024;
+            kBlockNum512 = remainK4 / k4Per512;
+            remainK4 -= kBlockNum512 * k4Per512;
+            kMainCoveredK4 = kVec4 - remainK4;
+        } else if (opt.splitMode == 8 || opt.splitMode == 9 || opt.splitMode == 10 || opt.splitMode == 11) {
+            // Single-shader fixed-block decomposition:
+            // K = BLOCK * block_num + tail
+            useSplit = false;
+            useSingleShaderFixedBlock = true;
+            if (opt.splitMode == 8) {
+                fixedBlockMainK = 512u;
+                fixedBlockShaderName = "gemm_regblk8x4_a64k4_bk4n32pack_single_512blk";
+                fixedBlockOpName = "mode7_single_512blk";
+            } else if (opt.splitMode == 9) {
+                fixedBlockMainK = 1024u;
+                fixedBlockShaderName = "gemm_regblk8x4_a64k4_bk4n32pack_single_1024blk";
+                fixedBlockOpName = "mode7_single_1024blk";
+            } else if (opt.splitMode == 10) {
+                fixedBlockMainK = 2048u;
+                fixedBlockShaderName = "gemm_regblk8x4_a64k4_bk4n32pack_single_2048xk";
+                fixedBlockOpName = "mode7_single_2048blk";
+            } else {
+                fixedBlockMainK = 4096u;
+                fixedBlockShaderName = "gemm_regblk8x4_a64k4_bk4n32pack_single_4096blk";
+                fixedBlockOpName = "mode7_single_4096blk";
+            }
+            fixedBlockMainK4 = fixedBlockMainK / 4u;
+            fixedBlockNum = kVec4 / fixedBlockMainK4;
+            kMainCoveredK4 = fixedBlockNum * fixedBlockMainK4;
         }
 
         VkContext ctx(false);
@@ -495,7 +599,15 @@ int main(int argc, char** argv) {
         std::cout << "Layout: A packed [M/64, K/4, M64, K4], B packed [K/4, N/32, K4, N32], C row-major [M,N]"
                   << std::endl;
         std::string splitModeName = "single-kernel";
-        if (useSplit && useMultiLevelMain) {
+        if (useSingleShaderFixedBlock) {
+            splitModeName = "single-shader(main" + std::to_string(fixedBlockMainK) + "*k_block_num+tail)";
+        } else if (useSingleShaderMain4096To512) {
+            splitModeName = "single-shader(main4096/2048/1024/512+tail)";
+        } else if (useSingleShader2048xk) {
+            splitModeName = "single-shader(main2048*k_block_num+tail)";
+        } else if (useSingleShaderMultiLevel) {
+            splitModeName = "single-shader(main4096/2048/1024/512/256/128/64+tail)";
+        } else if (useSplit && useMultiLevelMain) {
             splitModeName = "split(main4096/2048/1024/512+tail)";
         } else if (useSplit && useMultiBlockMain2048) {
             splitModeName = "split(main2048*k_block_num+tail)";
@@ -503,8 +615,19 @@ int main(int argc, char** argv) {
             splitModeName = "split(main2048+tail)";
         }
         std::cout << "Split mode: " << splitModeName << std::endl;
-        if (useMultiBlockMain2048) {
+        if (useSingleShaderFixedBlock) {
+            std::cout << "  k_block_num_" << fixedBlockMainK << "=" << fixedBlockNum
+                      << ", main_K=" << (kMainCoveredK4 * 4u)
+                      << ", tail_K=" << ((kVec4 - kMainCoveredK4) * 4u) << std::endl;
+        } else if (useSingleShader2048xk || useMultiBlockMain2048) {
             std::cout << "  k_block_num_2048=" << kBlockNum2048
+                      << ", main_K=" << (kMainCoveredK4 * 4u)
+                      << ", tail_K=" << ((kVec4 - kMainCoveredK4) * 4u) << std::endl;
+        } else if (useSingleShaderMain4096To512) {
+            std::cout << "  k_block_num_4096=" << kBlockNum4096
+                      << ", k_block_num_2048=" << kBlockNum2048
+                      << ", k_block_num_1024=" << kBlockNum1024
+                      << ", k_block_num_512=" << kBlockNum512
                       << ", main_K=" << (kMainCoveredK4 * 4u)
                       << ", tail_K=" << ((kVec4 - kMainCoveredK4) * 4u) << std::endl;
         } else if (useMultiLevelMain) {
@@ -512,6 +635,16 @@ int main(int argc, char** argv) {
                       << ", k_block_num_2048=" << kBlockNum2048
                       << ", k_block_num_1024=" << kBlockNum1024
                       << ", k_block_num_512=" << kBlockNum512
+                      << ", main_K=" << (kMainCoveredK4 * 4u)
+                      << ", tail_K=" << ((kVec4 - kMainCoveredK4) * 4u) << std::endl;
+        } else if (useSingleShaderMultiLevel) {
+            std::cout << "  k_block_num_4096=" << kBlockNum4096
+                      << ", k_block_num_2048=" << kBlockNum2048
+                      << ", k_block_num_1024=" << kBlockNum1024
+                      << ", k_block_num_512=" << kBlockNum512
+                      << ", k_block_num_256=" << kBlockNum256
+                      << ", k_block_num_128=" << kBlockNum128
+                      << ", k_block_num_64=" << kBlockNum64
                       << ", main_K=" << (kMainCoveredK4 * 4u)
                       << ", tail_K=" << ((kVec4 - kMainCoveredK4) * 4u) << std::endl;
         }
@@ -622,6 +755,81 @@ int main(int argc, char** argv) {
                 };
                 createAndScheduleOp(tailSpec);
             }
+        } else if (useSingleShaderMultiLevel) {
+            GemmDimsWithMainBlocksAndSmall mainDims{
+                opt.dims.M,
+                opt.dims.N,
+                opt.dims.K,
+                kBlockNum4096,
+                kBlockNum2048,
+                kBlockNum1024,
+                kBlockNum512,
+                kBlockNum256,
+                kBlockNum128,
+                kBlockNum64
+            };
+            std::vector<uint8_t> mainPushConstants(sizeof(GemmDimsWithMainBlocksAndSmall));
+            std::memcpy(mainPushConstants.data(), &mainDims, sizeof(GemmDimsWithMainBlocksAndSmall));
+
+            ComputeOpSpec singleMultiSpec{
+                "mode7_single_multi",
+                "shaders/spv",
+                "gemm_regblk8x4_a64k4_bk4n32pack_single_multi",
+                {A, B},
+                {C},
+                gCount,
+                mainPushConstants,
+                lSize
+            };
+            createAndScheduleOp(singleMultiSpec);
+        } else if (useSingleShader2048xk) {
+            ComputeOpSpec single2048xkSpec{
+                "mode7_single_2048xk",
+                "shaders/spv",
+                "gemm_regblk8x4_a64k4_bk4n32pack_single_2048xk",
+                {A, B},
+                {C},
+                gCount,
+                basePushConstants,
+                lSize
+            };
+            createAndScheduleOp(single2048xkSpec);
+        } else if (useSingleShaderMain4096To512) {
+            GemmDimsWithMainBlocks mainDims{
+                opt.dims.M,
+                opt.dims.N,
+                opt.dims.K,
+                kBlockNum4096,
+                kBlockNum2048,
+                kBlockNum1024,
+                kBlockNum512
+            };
+            std::vector<uint8_t> mainPushConstants(sizeof(GemmDimsWithMainBlocks));
+            std::memcpy(mainPushConstants.data(), &mainDims, sizeof(GemmDimsWithMainBlocks));
+
+            ComputeOpSpec singleMainMultiSpec{
+                "mode7_single_main_multi",
+                "shaders/spv",
+                "gemm_regblk8x4_a64k4_bk4n32pack_single_main_multi",
+                {A, B},
+                {C},
+                gCount,
+                mainPushConstants,
+                lSize
+            };
+            createAndScheduleOp(singleMainMultiSpec);
+        } else if (useSingleShaderFixedBlock) {
+            ComputeOpSpec fixedBlockSpec{
+                fixedBlockOpName,
+                "shaders/spv",
+                fixedBlockShaderName,
+                {A, B},
+                {C},
+                gCount,
+                basePushConstants,
+                lSize
+            };
+            createAndScheduleOp(fixedBlockSpec);
         } else {
             ComputeOpSpec singleSpec{
                 "mode7_single",
