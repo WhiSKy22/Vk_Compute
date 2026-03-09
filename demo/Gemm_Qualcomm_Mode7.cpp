@@ -58,7 +58,7 @@ struct Options {
     int warmup = 2;
     int verifyMode = 1;    // 0: off, 1: sparse-layout, 2: sampled-numeric, 3: full-numeric
     int sampleCount = 256; // used when verifyMode=2
-    int splitMode = 0;     // 0:auto(legacy), 1:single, 2:2048+tail, 3:2048*k+tail, 4:4096..512+tail, 5:single-shader 4096..64+tail, 6:single-shader 2048*k+tail, 7:single-shader 4096..512+tail, 8/9/10/11: single-shader fixed 512/1024/2048/4096 block + tail
+    int splitMode = 0;     // 0:auto(legacy), 1:single, 2:2048+tail, 3:2048*k+tail, 4:4096..512+tail, 5:single-shader 4096..64+tail, 6:single-shader 2048*k+tail, 7:single-shader 4096..512+tail, 8..17: single-shader fixed 512/1024/2048/4096/256/128/64/32/16/8 block + tail
 };
 
 uint16_t floatToHalf(float value) {
@@ -402,7 +402,7 @@ bool verifySparseLayout(Runtime& runtime, Tensor& A, Tensor& B, Tensor& C, const
 void printUsage() {
     std::cout << "Usage: ./Gemm_Qualcomm_Mode7 [M N K [splitMode] [iters] [warmup] [verifyMode] [sampleCount]]\n"
               << "  verifyMode: 0=off, 1=sparse-layout(default), 2=sampled-numeric, 3=full-numeric\n"
-              << "  splitMode: 0=auto(default, legacy split), 1=single-kernel, 2=split(main2048+tail), 3=split(main2048*k_block_num+tail), 4=split(main4096/2048/1024/512+tail), 5=single-shader(main4096/2048/1024/512/256/128/64+tail), 6=single-shader(main2048*k_block_num+tail), 7=single-shader(main4096/2048/1024/512+tail), 8=single-shader(main512*k_block_num+tail), 9=single-shader(main1024*k_block_num+tail), 10=single-shader(main2048*k_block_num+tail,fixed), 11=single-shader(main4096*k_block_num+tail)\n"
+              << "  splitMode: 0=auto(default, legacy split), 1=single-kernel, 2=split(main2048+tail), 3=split(main2048*k_block_num+tail), 4=split(main4096/2048/1024/512+tail), 5=single-shader(main4096/2048/1024/512/256/128/64+tail), 6=single-shader(main2048*k_block_num+tail), 7=single-shader(main4096/2048/1024/512+tail), 8=single-shader(main512*k_block_num+tail), 9=single-shader(main1024*k_block_num+tail), 10=single-shader(main2048*k_block_num+tail,fixed), 11=single-shader(main4096*k_block_num+tail), 12=single-shader(main256*k_block_num+tail), 13=single-shader(main128*k_block_num+tail), 14=single-shader(main64*k_block_num+tail), 15=single-shader(main32*k_block_num+tail), 16=single-shader(main16*k_block_num+tail), 17=single-shader(main8*k_block_num+tail)\n"
               << "  Note: requires aligned shapes: M%64==0, N%32==0, K%4==0\n"
               << "  Defaults: M=N=K=2560, iters=10, warmup=2, verifyMode=1, sampleCount=256, splitMode=0\n";
 }
@@ -434,7 +434,7 @@ Options parseOptions(int argc, char** argv) {
         opt.sampleCount = std::stoi(argv[8]);
     }
     if (opt.iterations <= 0 || opt.warmup < 0 || opt.verifyMode < 0 || opt.verifyMode > 3 ||
-        opt.sampleCount <= 0 || opt.splitMode < 0 || opt.splitMode > 11) {
+        opt.sampleCount <= 0 || opt.splitMode < 0 || opt.splitMode > 17) {
         throw std::runtime_error("Invalid options.");
     }
     return opt;
@@ -561,7 +561,7 @@ int main(int argc, char** argv) {
             kBlockNum512 = remainK4 / k4Per512;
             remainK4 -= kBlockNum512 * k4Per512;
             kMainCoveredK4 = kVec4 - remainK4;
-        } else if (opt.splitMode == 8 || opt.splitMode == 9 || opt.splitMode == 10 || opt.splitMode == 11) {
+        } else if (opt.splitMode >= 8 && opt.splitMode <= 17) {
             // Single-shader fixed-block decomposition:
             // K = BLOCK * block_num + tail
             useSplit = false;
@@ -578,10 +578,34 @@ int main(int argc, char** argv) {
                 fixedBlockMainK = 2048u;
                 fixedBlockShaderName = "gemm_regblk8x4_a64k4_bk4n32pack_single_2048xk";
                 fixedBlockOpName = "mode7_single_2048blk";
-            } else {
+            } else if (opt.splitMode == 11) {
                 fixedBlockMainK = 4096u;
                 fixedBlockShaderName = "gemm_regblk8x4_a64k4_bk4n32pack_single_4096blk";
                 fixedBlockOpName = "mode7_single_4096blk";
+            } else if (opt.splitMode == 12) {
+                fixedBlockMainK = 256u;
+                fixedBlockShaderName = "gemm_regblk8x4_a64k4_bk4n32pack_single_256blk";
+                fixedBlockOpName = "mode7_single_256blk";
+            } else if (opt.splitMode == 13) {
+                fixedBlockMainK = 128u;
+                fixedBlockShaderName = "gemm_regblk8x4_a64k4_bk4n32pack_single_128blk";
+                fixedBlockOpName = "mode7_single_128blk";
+            } else if (opt.splitMode == 14) {
+                fixedBlockMainK = 64u;
+                fixedBlockShaderName = "gemm_regblk8x4_a64k4_bk4n32pack_single_64blk";
+                fixedBlockOpName = "mode7_single_64blk";
+            } else if (opt.splitMode == 15) {
+                fixedBlockMainK = 32u;
+                fixedBlockShaderName = "gemm_regblk8x4_a64k4_bk4n32pack_single_32blk";
+                fixedBlockOpName = "mode7_single_32blk";
+            } else if (opt.splitMode == 16) {
+                fixedBlockMainK = 16u;
+                fixedBlockShaderName = "gemm_regblk8x4_a64k4_bk4n32pack_single_16blk";
+                fixedBlockOpName = "mode7_single_16blk";
+            } else {
+                fixedBlockMainK = 8u;
+                fixedBlockShaderName = "gemm_regblk8x4_a64k4_bk4n32pack_single_8blk";
+                fixedBlockOpName = "mode7_single_8blk";
             }
             fixedBlockMainK4 = fixedBlockMainK / 4u;
             fixedBlockNum = kVec4 / fixedBlockMainK4;
