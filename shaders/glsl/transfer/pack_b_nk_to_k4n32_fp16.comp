@@ -1,0 +1,46 @@
+#version 450
+#extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
+#extension GL_EXT_shader_16bit_storage : require
+
+// Input B layout:  [N, K] row-major as float16_t[N * K]
+// Output B layout: [K/4, N/32, 4, 32]
+// Shader writes f16vec4 view:
+//   DstB4 index = (((k4 * (N/32) + nBlock32) * 4 + kIn4) * 8 + nVecIn32)
+layout(local_size_x = 16, local_size_y = 8, local_size_z = 1) in;
+
+layout(binding = 0) readonly buffer SrcBuffer {
+    float16_t SrcB[];
+};
+
+layout(binding = 1) writeonly buffer DstBuffer {
+    f16vec4 DstB4[];
+};
+
+layout(push_constant) uniform PushConstants {
+    uint N;
+    uint K;
+} pc;
+
+void main() {
+    const uint nVec = gl_GlobalInvocationID.x; // 0..N/4-1
+    const uint k = gl_GlobalInvocationID.y;    // 0..K-1
+
+    const uint NVec4 = pc.N / 4u;
+    if (nVec >= NVec4 || k >= pc.K) {
+        return;
+    }
+
+    const uint NBlock32 = pc.N / 32u;
+    const uint k4 = k >> 2u;
+    const uint kIn4 = k & 3u;
+    const uint nBlock32 = nVec >> 3u;
+    const uint nVecIn32 = nVec & 7u;
+    const uint outIdx = (((k4 * NBlock32 + nBlock32) * 4u + kIn4) * 8u + nVecIn32);
+
+    const uint nBase = nVec * 4u;
+    DstB4[outIdx] = f16vec4(
+        SrcB[(nBase + 0u) * pc.K + k],
+        SrcB[(nBase + 1u) * pc.K + k],
+        SrcB[(nBase + 2u) * pc.K + k],
+        SrcB[(nBase + 3u) * pc.K + k]);
+}

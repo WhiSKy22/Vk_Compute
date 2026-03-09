@@ -1,0 +1,34 @@
+#version 450
+#extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
+#extension GL_EXT_shader_16bit_storage : require
+
+// Input C_mid layout: [M, N] row-major, f16vec4 view with N/4 vectors per row.
+// Output C_real layout: [N/4, M, 4], i.e. C4-major, f16vec4[N/4 * M].
+layout(local_size_x = 16, local_size_y = 16, local_size_z = 1) in;
+
+layout(binding = 0) readonly buffer SrcBuffer {
+    f16vec4 SrcC4[];
+};
+
+layout(binding = 1) writeonly buffer DstBuffer {
+    f16vec4 DstC4[];
+};
+
+layout(push_constant) uniform PushConstants {
+    uint M;
+    uint N;
+} pc;
+
+void main() {
+    const uint nVec = gl_GlobalInvocationID.x; // 0..N/4-1
+    const uint m = gl_GlobalInvocationID.y;    // 0..M-1
+
+    const uint NVec4 = pc.N / 4u;
+    if (nVec >= NVec4 || m >= pc.M) {
+        return;
+    }
+
+    const uint srcIdx = m * NVec4 + nVec;
+    const uint dstIdx = nVec * pc.M + m;
+    DstC4[dstIdx] = SrcC4[srcIdx];
+}
