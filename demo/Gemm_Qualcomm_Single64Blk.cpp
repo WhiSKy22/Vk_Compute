@@ -46,6 +46,15 @@ struct Options {
     int activation = 0;    // 0: none, 1: relu, 2: relu6
 };
 
+struct TransferTraffic {
+    double readBytes = 0.0;
+    double writeBytes = 0.0;
+
+    double totalBytes() const {
+        return readBytes + writeBytes;
+    }
+};
+
 uint16_t floatToHalf(float value) {
     uint32_t bits;
     std::memcpy(&bits, &value, sizeof(bits));
@@ -308,6 +317,34 @@ double findOpTimeMs(const std::vector<PerfStats>& stats, const std::string& name
         }
     }
     return -1.0;
+}
+
+TransferTraffic transferTrafficBytes(const std::string& opName, const GemmDims& dims) {
+    constexpr double fp16Bytes = 2.0;
+    TransferTraffic traffic{};
+
+    if (opName == "pack_a") {
+        const double oneSide = static_cast<double>(dims.M) * dims.K * fp16Bytes;
+        traffic.readBytes = oneSide;
+        traffic.writeBytes = oneSide;
+    } else if (opName == "pack_b") {
+        const double oneSide = static_cast<double>(dims.N) * dims.K * fp16Bytes;
+        traffic.readBytes = oneSide;
+        traffic.writeBytes = oneSide;
+    } else if (opName == "unpack_c") {
+        const double oneSide = static_cast<double>(dims.M) * dims.N * fp16Bytes;
+        traffic.readBytes = oneSide;
+        traffic.writeBytes = oneSide;
+    }
+
+    return traffic;
+}
+
+double bytesPerMsToGBs(double bytes, double ms) {
+    if (ms <= 0.0) {
+        return 0.0;
+    }
+    return bytes / (ms * 1e6);
 }
 
 bool verifyWithAbsTolerance(const float* got,
@@ -751,7 +788,19 @@ int main(int argc, char** argv) {
         for (size_t opIdx = 0; opIdx < timedOpNames.size(); ++opIdx) {
             if (perOpHitCount[opIdx] > 0) {
                 double opAvg = perOpSumMs[opIdx] / static_cast<double>(perOpHitCount[opIdx]);
-                std::cout << "  " << timedOpNames[opIdx] << ": " << opAvg << " ms" << std::endl;
+                std::cout << "  " << timedOpNames[opIdx] << ": " << opAvg << " ms";
+
+                TransferTraffic traffic = transferTrafficBytes(timedOpNames[opIdx], opt.dims);
+                if (traffic.totalBytes() > 0.0) {
+                    double readMB = traffic.readBytes / 1e6;
+                    double writeMB = traffic.writeBytes / 1e6;
+                    double totalMB = traffic.totalBytes() / 1e6;
+                    double bandwidthGBs = bytesPerMsToGBs(traffic.totalBytes(), opAvg);
+                    std::cout << ", traffic(R/W/T)="
+                              << readMB << "/" << writeMB << "/" << totalMB << " MB"
+                              << ", bandwidth=" << bandwidthGBs << " GB/s";
+                }
+                std::cout << std::endl;
             }
         }
         std::cout << "Throughput (E2E): " << gflops << " GFLOPS" << std::endl;
