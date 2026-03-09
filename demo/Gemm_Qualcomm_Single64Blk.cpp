@@ -32,11 +32,6 @@ struct PackBDims {
     uint32_t K = 2560;
 };
 
-struct UnpackCDims {
-    uint32_t M = 2560;
-    uint32_t N = 2560;
-};
-
 struct Options {
     GemmDims dims{};
     int iterations = 10;
@@ -227,6 +222,10 @@ size_t realCIndexN4M4(const GemmDims& dims, uint32_t m, uint32_t n) {
     return ((static_cast<size_t>(n4) * dims.M + m) * 4u + nIn4);
 }
 
+float getCValueFromN4M4(const std::vector<float>& cN4M4, const GemmDims& dims, uint32_t m, uint32_t n) {
+    return cN4M4[realCIndexN4M4(dims, m, n)];
+}
+
 std::vector<uint16_t> reorderA_MK_to_K4M4(const std::vector<uint16_t>& aMK, const GemmDims& dims) {
     if (dims.K % 4u != 0u) {
         throw std::runtime_error("A K4M4 layout requires K % 4 == 0.");
@@ -261,16 +260,6 @@ std::vector<uint16_t> reorderB_NK_to_K4N32(const std::vector<uint16_t>& bNK, con
     for (uint32_t k = 0; k < dims.K; ++k) {
         for (uint32_t n = 0; n < dims.N; ++n) {
             out[packedBIndexK4N32(dims, k, n)] = bNK[static_cast<size_t>(n) * dims.K + k];
-        }
-    }
-    return out;
-}
-
-std::vector<float> reorderC_MN_to_N4M4(const std::vector<float>& cMN, const GemmDims& dims) {
-    std::vector<float> out(static_cast<size_t>(dims.M) * dims.N, 0.0f);
-    for (uint32_t m = 0; m < dims.M; ++m) {
-        for (uint32_t n = 0; n < dims.N; ++n) {
-            out[realCIndexN4M4(dims, m, n)] = cMN[static_cast<size_t>(m) * dims.N + n];
         }
     }
     return out;
@@ -398,15 +387,7 @@ bool verifyPackStage(const std::string& name,
     return verifyWithAbsTolerance(gpu.data(), ref.data(), ref.size(), 0.0f);
 }
 
-bool verifyUnpackStage(const std::vector<float>& cMidMN,
-                       const std::vector<float>& cRealN4M4,
-                       const GemmDims& dims) {
-    std::vector<float> ref = reorderC_MN_to_N4M4(cMidMN, dims);
-    std::cout << "Verification stage: unpack C ([M,N] -> [N/4,M,4])" << std::endl;
-    return verifyWithAbsTolerance(cRealN4M4.data(), ref.data(), ref.size(), 0.0f);
-}
-
-bool verifySampledGemm(const std::vector<float>& cMidMN,
+bool verifySampledGemm(const std::vector<float>& cRealN4M4,
                        const std::vector<uint16_t>& aMKHalf,
                        const std::vector<uint16_t>& bNKHalf,
                        const std::vector<uint16_t>& biasHalf,
@@ -423,7 +404,7 @@ bool verifySampledGemm(const std::vector<float>& cMidMN,
         uint32_t row = state % dims.M;
         state = lcg(state);
         uint32_t col = state % dims.N;
-        got[i] = cMidMN[static_cast<size_t>(row) * dims.N + col];
+        got[i] = getCValueFromN4M4(cRealN4M4, dims, row, col);
         ref[i] = elementReferenceWithBiasActivation(aMKHalf, bNKHalf, biasHalf, dims, row, col, activation);
     }
 
@@ -431,22 +412,23 @@ bool verifySampledGemm(const std::vector<float>& cMidMN,
     return verifyWithAbsTolerance(got.data(), ref.data(), ref.size(), numericAbsTolerance(dims));
 }
 
-bool verifyFullGemm(const std::vector<float>& cMidMN,
+bool verifyFullGemm(const std::vector<float>& cRealN4M4,
                     const std::vector<uint16_t>& aMKHalf,
                     const std::vector<uint16_t>& bNKHalf,
                     const std::vector<uint16_t>& biasHalf,
                     const GemmDims& dims,
                     int activation) {
     const size_t total = static_cast<size_t>(dims.M) * dims.N;
-    std::vector<float> ref(total, 0.0f);
+    std::vector<float> refN4M4(total, 0.0f);
     for (uint32_t m = 0; m < dims.M; ++m) {
         for (uint32_t n = 0; n < dims.N; ++n) {
-            ref[static_cast<size_t>(m) * dims.N + n] =
+            refN4M4[realCIndexN4M4(dims, m, n)] =
                 elementReferenceWithBiasActivation(aMKHalf, bNKHalf, biasHalf, dims, m, n, activation);
         }
     }
-    std::cout << "Verification mode: full GEMM numeric (" << dims.M << "x" << dims.N << ")" << std::endl;
-    return verifyWithAbsTolerance(cMidMN.data(), ref.data(), total, numericAbsTolerance(dims));
+    std::cout << "Verification mode: full GEMM numeric (" << dims.M << "x" << dims.N
+              << ", output [N/4,M,4])" << std::endl;
+    return verifyWithAbsTolerance(cRealN4M4.data(), refN4M4.data(), total, numericAbsTolerance(dims));
 }
 
 bool verifySparseE2E(Runtime& runtime,
@@ -455,7 +437,6 @@ bool verifySparseE2E(Runtime& runtime,
                      Tensor& Bias,
                      Tensor& APack,
                      Tensor& BPack,
-                     Tensor& CMid,
                      Tensor& CReal,
                      const std::vector<uint16_t>& biasHalf,
                      const GemmDims& dims,
@@ -492,29 +473,26 @@ bool verifySparseE2E(Runtime& runtime,
 
     std::vector<float> aPackOut(sizeA, 0.0f);
     std::vector<float> bPackOut(sizeB, 0.0f);
-    std::vector<float> cMidOut(sizeC, 0.0f);
     std::vector<float> cRealOut(sizeC, 0.0f);
     runtime.loadOutput(APack, aPackOut.data(), aPackOut.size() * sizeof(float));
     runtime.loadOutput(BPack, bPackOut.data(), bPackOut.size() * sizeof(float));
-    runtime.loadOutput(CMid, cMidOut.data(), cMidOut.size() * sizeof(float));
     runtime.loadOutput(CReal, cRealOut.data(), cRealOut.size() * sizeof(float));
 
     bool packAOk = verifyPackStage("pack A (sparse)", aPackOut, reorderA_MK_to_M64K4(aSparseMK, dims));
     bool packBOk = verifyPackStage("pack B (sparse)", bPackOut, reorderB_NK_to_K4N32(bSparseNK, dims));
-    bool unpackOk = verifyUnpackStage(cMidOut, cRealOut, dims);
-
-    std::vector<float> ref(sizeC, 0.0f);
+    std::vector<float> refN4M4(sizeC, 0.0f);
     for (uint32_t m = 0; m < dims.M; ++m) {
         for (uint32_t n = 0; n < dims.N; ++n) {
             float y = halfToFloat(floatToHalf(rowFactors[m] * colFactors[n] + halfToFloat(biasHalf[n])));
             y = applyActivationFloat(y, activation);
-            ref[static_cast<size_t>(m) * dims.N + n] = halfToFloat(floatToHalf(y));
+            refN4M4[realCIndexN4M4(dims, m, n)] = halfToFloat(floatToHalf(y));
         }
     }
 
-    std::cout << "Verification mode: sparse-e2e (pivot k=" << pivotK << ", full C_mid check)" << std::endl;
-    bool gemmOk = verifyWithAbsTolerance(cMidOut.data(), ref.data(), ref.size(), 2e-3f);
-    return packAOk && packBOk && unpackOk && gemmOk;
+    std::cout << "Verification mode: sparse-e2e (pivot k=" << pivotK
+              << ", fused output [N/4,M,4] full check)" << std::endl;
+    bool gemmOk = verifyWithAbsTolerance(cRealOut.data(), refN4M4.data(), refN4M4.size(), 2e-3f);
+    return packAOk && packBOk && gemmOk;
 }
 
 void printUsage() {
@@ -575,7 +553,7 @@ int main(int argc, char** argv) {
 
         std::cout << "=== GEMM Single64Blk E2E Test (Qualcomm Mobile) ===" << std::endl;
         std::cout << "M=" << opt.dims.M << ", N=" << opt.dims.N << ", K=" << opt.dims.K << std::endl;
-        std::cout << "Pipeline: packA + packB + gemm_m8n4 + unpackC" << std::endl;
+        std::cout << "Pipeline: packA + packB + gemm_m8n4(fused C layout writeback)" << std::endl;
         std::cout << "A(real): [K/4, M, 4], B(real): [N, K], Bias: [N], C(real): [N/4, M, 4]" << std::endl;
         std::cout << "Activation: " << activationName(opt.activation) << " (" << opt.activation << ")" << std::endl;
         std::cout << "Subgroup size: " << ctx.getSubgroupSize() << std::endl;
@@ -616,12 +594,6 @@ int main(int argc, char** argv) {
             {opt.dims.K / 4u, opt.dims.N / 32u, 4u, 32u},
             TensorUsage::Output
         };
-        TensorSpec specCMid{
-            "C_mid",
-            TensorScalarType::Float32,
-            {opt.dims.M, opt.dims.N},
-            TensorUsage::Output
-        };
         TensorSpec specCReal{
             "C_real",
             TensorScalarType::Float32,
@@ -634,31 +606,25 @@ int main(int argc, char** argv) {
         Tensor* Bias = runtime.createTensor(specBias);
         Tensor* APack = runtime.createTensor(specAPack);
         Tensor* BPack = runtime.createTensor(specBPack);
-        Tensor* CMid = runtime.createTensor(specCMid);
         Tensor* CReal = runtime.createTensor(specCReal);
 
         const Shape3D packALSize{16, 16, 1};
         const Shape3D packBLSize{16, 8, 1};
         const Shape3D gemmLSize{8, 8, 1};
-        const Shape3D unpackLSize{16, 16, 1};
 
         const Shape3D gPackA{UP_DIV(opt.dims.K / 4u, packALSize.x), UP_DIV(opt.dims.M, packALSize.y), 1};
         const Shape3D gPackB{UP_DIV(opt.dims.N / 4u, packBLSize.x), UP_DIV(opt.dims.K, packBLSize.y), 1};
         const Shape3D gGemm{UP_DIV(opt.dims.N, 32u), UP_DIV(opt.dims.M, 64u), 1};
-        const Shape3D gUnpack{UP_DIV(opt.dims.N / 4u, unpackLSize.x), UP_DIV(opt.dims.M, unpackLSize.y), 1};
 
         PackADims packADims{opt.dims.M, opt.dims.K};
         PackBDims packBDims{opt.dims.N, opt.dims.K};
-        UnpackCDims unpackCDims{opt.dims.M, opt.dims.N};
 
         std::vector<uint8_t> packAPush(sizeof(PackADims));
         std::vector<uint8_t> packBPush(sizeof(PackBDims));
         std::vector<uint8_t> gemmPush(sizeof(GemmDims));
-        std::vector<uint8_t> unpackPush(sizeof(UnpackCDims));
         std::memcpy(packAPush.data(), &packADims, sizeof(PackADims));
         std::memcpy(packBPush.data(), &packBDims, sizeof(PackBDims));
         std::memcpy(gemmPush.data(), &opt.dims, sizeof(GemmDims));
-        std::memcpy(unpackPush.data(), &unpackCDims, sizeof(UnpackCDims));
 
         ComputeOpSpec packASpec{
             "pack_a",
@@ -685,34 +651,22 @@ int main(int argc, char** argv) {
             "shaders/spv",
             "gemm_m8n4",
             {APack, BPack, Bias},
-            {CMid},
+            {CReal},
             gGemm,
             gemmPush,
             gemmLSize,
             {{3u, static_cast<uint32_t>(opt.activation)}}
         };
-        ComputeOpSpec unpackSpec{
-            "unpack_c",
-            "shaders/spv",
-            "unpack_c_mn_to_n4m4",
-            {CMid},
-            {CReal},
-            gUnpack,
-            unpackPush,
-            unpackLSize
-        };
 
         ComputeOp* opPackA = runtime.createOp(packASpec);
         ComputeOp* opPackB = runtime.createOp(packBSpec);
         ComputeOp* opGemm = runtime.createOp(gemmSpec);
-        ComputeOp* opUnpack = runtime.createOp(unpackSpec);
 
-        std::vector<const ComputeOp*> scheduledOps{opPackA, opPackB, opGemm, opUnpack};
+        std::vector<const ComputeOp*> scheduledOps{opPackA, opPackB, opGemm};
         std::vector<std::string> timedOpNames{
             opPackA->spec().name,
             opPackB->spec().name,
-            opGemm->spec().name,
-            opUnpack->spec().name
+            opGemm->spec().name
         };
 
         runtime.beginRecord();
@@ -770,9 +724,7 @@ int main(int argc, char** argv) {
         const size_t sizeA = static_cast<size_t>(opt.dims.M) * opt.dims.K;
         const size_t sizeB = static_cast<size_t>(opt.dims.N) * opt.dims.K;
         const size_t sizeC = static_cast<size_t>(opt.dims.M) * opt.dims.N;
-        std::vector<float> cMidHost(sizeC, 0.0f);
         std::vector<float> cRealHost(sizeC, 0.0f);
-        runtime.loadOutput(*CMid, cMidHost.data(), cMidHost.size() * sizeof(float));
         runtime.loadOutput(*CReal, cRealHost.data(), cRealHost.size() * sizeof(float));
 
         std::cout << "Dispatch packA: (" << gPackA.x << ", " << gPackA.y << ", " << gPackA.z << "), "
@@ -781,8 +733,6 @@ int main(int argc, char** argv) {
                   << "Local: (" << packBLSize.x << ", " << packBLSize.y << ", " << packBLSize.z << ")\n";
         std::cout << "Dispatch gemm : (" << gGemm.x << ", " << gGemm.y << ", " << gGemm.z << "), "
                   << "Local: (" << gemmLSize.x << ", " << gemmLSize.y << ", " << gemmLSize.z << ")\n";
-        std::cout << "Dispatch unpack: (" << gUnpack.x << ", " << gUnpack.y << ", " << gUnpack.z << "), "
-                  << "Local: (" << unpackLSize.x << ", " << unpackLSize.y << ", " << unpackLSize.z << ")\n";
 
         std::cout << "Avg GPU time (E2E op sum): " << avgMs << " ms" << std::endl;
         for (size_t opIdx = 0; opIdx < timedOpNames.size(); ++opIdx) {
@@ -804,9 +754,9 @@ int main(int argc, char** argv) {
             }
         }
         std::cout << "Throughput (E2E): " << gflops << " GFLOPS" << std::endl;
-        std::cout << "C_mid logical row-major [0..4]: ";
-        for (int i = 0; i < 5 && i < static_cast<int>(cMidHost.size()); ++i) {
-            std::cout << cMidHost[i] << " ";
+        std::cout << "C_real logical row0 [n=0..4]: ";
+        for (uint32_t n = 0; n < 5u && n < opt.dims.N; ++n) {
+            std::cout << getCValueFromN4M4(cRealHost, opt.dims, 0u, n) << " ";
         }
         std::cout << std::endl;
 
@@ -819,7 +769,6 @@ int main(int argc, char** argv) {
                 *Bias,
                 *APack,
                 *BPack,
-                *CMid,
                 *CReal,
                 biasHalf,
                 opt.dims,
@@ -838,12 +787,11 @@ int main(int argc, char** argv) {
                 "pack B ([N,K] -> [K/4,N/32,4,32])",
                 bPackHost,
                 reorderB_NK_to_K4N32(bNKHalf, opt.dims));
-            bool unpackOk = verifyUnpackStage(cMidHost, cRealHost, opt.dims);
 
             bool gemmOk = (opt.verifyMode == 2)
-                ? verifySampledGemm(cMidHost, aMKHalf, bNKHalf, biasHalf, opt.dims, opt.sampleCount, opt.activation)
-                : verifyFullGemm(cMidHost, aMKHalf, bNKHalf, biasHalf, opt.dims, opt.activation);
-            passed = packAOk && packBOk && unpackOk && gemmOk;
+                ? verifySampledGemm(cRealHost, aMKHalf, bNKHalf, biasHalf, opt.dims, opt.sampleCount, opt.activation)
+                : verifyFullGemm(cRealHost, aMKHalf, bNKHalf, biasHalf, opt.dims, opt.activation);
+            passed = packAOk && packBOk && gemmOk;
         } else {
             std::cout << "Verification mode: off" << std::endl;
         }
