@@ -3,6 +3,12 @@
 #extension GL_EXT_shader_explicit_arithmetic_types_int8 : require
 #extension GL_EXT_shader_16bit_storage : require
 
+// Dequantize int4 [N, K] row-major (2 int4 per byte) into packed B [K/4, N/32, 4, 8].
+//
+// Optimization strategy:
+// - Map GlobalY to k4 (K/4), so each invocation produces 4 output vectors (kIn4=0..3).
+// - Decode 2 bytes per row once (contains 4 int4 values), then reuse for all kIn4.
+// - Reuse meta per row with one/two-block fast path for common blockSize >= 4.
 layout(local_size_x = 16, local_size_y = 8, local_size_z = 1) in;
 
 layout(binding = 0) readonly buffer WeightBuffer {
@@ -24,41 +30,98 @@ layout(push_constant) uniform PushConstants {
     uint KBlocks;
 } pc;
 
-int decodeInt4(uint n, uint k) {
-    const uint bytesPerRow = pc.K >> 1u;
-    const uint8_t packed = SrcQ[n * bytesPerRow + (k >> 1u)];
-    const uint raw = (k & 1u) == 0u
-        ? uint(packed) & 0xFu
-        : uint(packed) >> 4u;
-    return int(raw) - 8;
-}
-
-float16_t dequantValue(uint n, uint k) {
-    const int q = decodeInt4(n, k);
-    const f16vec2 meta = Meta[n * pc.KBlocks + (k / pc.blockSize)];
-    return float16_t(q) * meta.x + meta.y;
+ivec4 decodeInt4x4(uint8_t b0, uint8_t b1) {
+    return ivec4(
+        int(uint(b0) & 0xFu) - 8,
+        int(uint(b0) >> 4u) - 8,
+        int(uint(b1) & 0xFu) - 8,
+        int(uint(b1) >> 4u) - 8);
 }
 
 void main() {
     const uint nVec = gl_GlobalInvocationID.x;
-    const uint k = gl_GlobalInvocationID.y;
-
+    const uint k4 = gl_GlobalInvocationID.y;
     const uint nVec4Count = pc.N / 4u;
-    if (nVec >= nVec4Count || k >= pc.K) {
+    const uint K4 = pc.K / 4u;
+    if (nVec >= nVec4Count || k4 >= K4) {
         return;
     }
 
+    const uint bytesPerRow = pc.K >> 1u;
+    const uint gkBase = k4 << 2u;
+    const uint safeBlockSize = max(pc.blockSize, 1u);
+    const uint kbA = gkBase / safeBlockSize;
+    const uint kbLast = (gkBase + 3u) / safeBlockSize;
+    const bool useTwoBlocks = (safeBlockSize >= 4u) && (kbA != kbLast);
+
     const uint nBlock32 = nVec >> 3u;
     const uint nVecIn32 = nVec & 7u;
-    const uint k4 = k >> 2u;
-    const uint kIn4 = k & 3u;
     const uint nBase = nVec * 4u;
     const uint nBlock32Count = pc.N / 32u;
-    const uint outIdx = (((k4 * nBlock32Count + nBlock32) * 4u + kIn4) * 8u + nVecIn32);
 
-    DstB4[outIdx] = f16vec4(
-        dequantValue(nBase + 0u, k),
-        dequantValue(nBase + 1u, k),
-        dequantValue(nBase + 2u, k),
-        dequantValue(nBase + 3u, k));
+    const uint row0 = nBase + 0u;
+    const uint row1 = nBase + 1u;
+    const uint row2 = nBase + 2u;
+    const uint row3 = nBase + 3u;
+
+    f16vec2 metaA0 = Meta[row0 * pc.KBlocks + kbA];
+    f16vec2 metaA1 = Meta[row1 * pc.KBlocks + kbA];
+    f16vec2 metaA2 = Meta[row2 * pc.KBlocks + kbA];
+    f16vec2 metaA3 = Meta[row3 * pc.KBlocks + kbA];
+
+    f16vec2 metaB0 = metaA0;
+    f16vec2 metaB1 = metaA1;
+    f16vec2 metaB2 = metaA2;
+    f16vec2 metaB3 = metaA3;
+    if (useTwoBlocks) {
+        metaB0 = Meta[row0 * pc.KBlocks + kbLast];
+        metaB1 = Meta[row1 * pc.KBlocks + kbLast];
+        metaB2 = Meta[row2 * pc.KBlocks + kbLast];
+        metaB3 = Meta[row3 * pc.KBlocks + kbLast];
+    }
+
+    const uint byteOff = gkBase >> 1u;
+    const uint8_t r0b0 = SrcQ[row0 * bytesPerRow + byteOff + 0u];
+    const uint8_t r0b1 = SrcQ[row0 * bytesPerRow + byteOff + 1u];
+    const uint8_t r1b0 = SrcQ[row1 * bytesPerRow + byteOff + 0u];
+    const uint8_t r1b1 = SrcQ[row1 * bytesPerRow + byteOff + 1u];
+    const uint8_t r2b0 = SrcQ[row2 * bytesPerRow + byteOff + 0u];
+    const uint8_t r2b1 = SrcQ[row2 * bytesPerRow + byteOff + 1u];
+    const uint8_t r3b0 = SrcQ[row3 * bytesPerRow + byteOff + 0u];
+    const uint8_t r3b1 = SrcQ[row3 * bytesPerRow + byteOff + 1u];
+
+    const ivec4 q0 = decodeInt4x4(r0b0, r0b1);
+    const ivec4 q1 = decodeInt4x4(r1b0, r1b1);
+    const ivec4 q2 = decodeInt4x4(r2b0, r2b1);
+    const ivec4 q3 = decodeInt4x4(r3b0, r3b1);
+
+    for (uint kIn4 = 0u; kIn4 < 4u; ++kIn4) {
+        const uint gk = gkBase + kIn4;
+
+        f16vec2 m0 = metaA0;
+        f16vec2 m1 = metaA1;
+        f16vec2 m2 = metaA2;
+        f16vec2 m3 = metaA3;
+        if (safeBlockSize >= 4u) {
+            if (useTwoBlocks && ((gk / safeBlockSize) != kbA)) {
+                m0 = metaB0;
+                m1 = metaB1;
+                m2 = metaB2;
+                m3 = metaB3;
+            }
+        } else {
+            const uint kb = gk / safeBlockSize;
+            m0 = Meta[row0 * pc.KBlocks + kb];
+            m1 = Meta[row1 * pc.KBlocks + kb];
+            m2 = Meta[row2 * pc.KBlocks + kb];
+            m3 = Meta[row3 * pc.KBlocks + kb];
+        }
+
+        const uint outIdx = (((k4 * nBlock32Count + nBlock32) * 4u + kIn4) * 8u + nVecIn32);
+        DstB4[outIdx] = f16vec4(
+            float16_t(q0[kIn4]) * m0.x + m0.y,
+            float16_t(q1[kIn4]) * m1.x + m1.y,
+            float16_t(q2[kIn4]) * m2.x + m2.y,
+            float16_t(q3[kIn4]) * m3.x + m3.y);
+    }
 }
