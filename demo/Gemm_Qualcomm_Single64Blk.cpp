@@ -333,7 +333,8 @@ double bytesPerMsToGBs(double bytes, double ms) {
     if (ms <= 0.0) {
         return 0.0;
     }
-    return bytes / (ms * 1e6);
+    double seconds = ms / 1000.0;
+    return bytes / (1024.0 * 1024.0 * 1024.0) / seconds;
 }
 
 bool verifyWithAbsTolerance(const float* got,
