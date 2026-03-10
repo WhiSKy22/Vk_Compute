@@ -800,7 +800,9 @@ int main(int argc, char** argv) {
         const Shape3D gemmLSize{8, 8, 1};
 
         const Shape3D gPackA{opt.dims.K / 4u, UP_DIV(opt.dims.M, 64u), 1};
-        const Shape3D gDequantB{UP_DIV(opt.dims.N / 4u, dequantBLSize.x), UP_DIV(opt.dims.K, dequantBLSize.y), 1};
+        const Shape3D gDequantB = opt.weightBits == 8
+            ? Shape3D{UP_DIV(opt.dims.N / 4u, dequantBLSize.x), UP_DIV(opt.dims.K / 4u, dequantBLSize.y), 1}
+            : Shape3D{UP_DIV(opt.dims.N / 4u, dequantBLSize.x), UP_DIV(opt.dims.K, dequantBLSize.y), 1};
         const Shape3D gGemm{UP_DIV(opt.dims.N, 32u), UP_DIV(opt.dims.M, 64u), 1};
 
         PackADims packADims{opt.dims.M, opt.dims.K};
