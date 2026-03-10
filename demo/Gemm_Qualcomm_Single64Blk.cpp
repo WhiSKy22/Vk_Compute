@@ -27,18 +27,22 @@ struct PackADims {
     uint32_t K = 2560;
 };
 
-struct PackBDims {
+struct DequantBDims {
     uint32_t N = 2560;
     uint32_t K = 2560;
+    uint32_t blockSize = 128;
+    uint32_t KBlocks = 20;
 };
 
 struct Options {
     GemmDims dims{};
+    int weightBits = 8;
+    uint32_t blockSize = 128;
     int iterations = 10;
     int warmup = 2;
-    int verifyMode = 2;    // 0: off, 1: sparse-e2e, 2: sampled(default), 3: full
-    int sampleCount = 256; // valid when verifyMode=2
-    int activation = 0;    // 0: none, 1: relu, 2: relu6
+    int verifyMode = 2;
+    int sampleCount = 256;
+    int activation = 0;
 };
 
 struct TransferTraffic {
@@ -48,6 +52,14 @@ struct TransferTraffic {
     double totalBytes() const {
         return readBytes + writeBytes;
     }
+};
+
+struct QuantizedB {
+    std::vector<int8_t> weightInt8;
+    std::vector<uint8_t> weightInt4Packed;
+    std::vector<uint16_t> metaHalf;
+    std::vector<uint16_t> dequantHalf;
+    uint32_t KBlocks = 0;
 };
 
 uint16_t floatToHalf(float value) {
@@ -123,6 +135,10 @@ float halfToFloat(uint16_t value) {
     return result;
 }
 
+float roundToHalfFloat(float value) {
+    return halfToFloat(floatToHalf(value));
+}
+
 uint32_t lcg(uint32_t x) {
     return x * 1664525u + 1013904223u;
 }
@@ -145,6 +161,14 @@ const char* activationName(int activation) {
     }
 }
 
+const char* quantModeName(int weightBits) {
+    return weightBits == 4 ? "W4A16" : "W8A16";
+}
+
+const char* dequantShaderName(int weightBits) {
+    return weightBits == 4 ? "int4_weight_to_pack" : "int8_weight_to_pack";
+}
+
 float applyActivationFloat(float value, int activation) {
     if (activation == 1) {
         return std::max(value, 0.0f);
@@ -155,37 +179,8 @@ float applyActivationFloat(float value, int activation) {
     return value;
 }
 
-void fillInputsFp16(const GemmDims& dims,
-                    std::vector<uint16_t>& aMKHalf,
-                    std::vector<uint16_t>& bNKHalf,
-                    std::vector<uint16_t>& biasHalf) {
-    const size_t sizeA = static_cast<size_t>(dims.M) * dims.K; // A row-major [M, K]
-    const size_t sizeB = static_cast<size_t>(dims.N) * dims.K; // B row-major [N, K]
-    aMKHalf.resize(sizeA);
-    bNKHalf.resize(sizeB);
-    biasHalf.resize(dims.N);
-
-    for (uint32_t m = 0; m < dims.M; ++m) {
-        for (uint32_t k = 0; k < dims.K; ++k) {
-            uint32_t seed = lcg((m + 1u) * 2246822519u ^ (k + 1u) * 3266489917u);
-            float v = signedUnitFromBits(seed);
-            aMKHalf[static_cast<size_t>(m) * dims.K + k] = floatToHalf(v);
-        }
-    }
-
-    for (uint32_t n = 0; n < dims.N; ++n) {
-        for (uint32_t k = 0; k < dims.K; ++k) {
-            uint32_t seed = lcg((n + 1u) * 668265263u ^ (k + 1u) * 374761393u);
-            float v = signedUnitFromBits(seed);
-            bNKHalf[static_cast<size_t>(n) * dims.K + k] = floatToHalf(v);
-        }
-    }
-
-    for (uint32_t n = 0; n < dims.N; ++n) {
-        uint32_t seed = lcg((n + 1u) * 2654435761u ^ 0x9E3779B9u);
-        float v = signedUnitFromBits(seed) * 0.5f;
-        biasHalf[n] = floatToHalf(v);
-    }
+size_t quantMetaIndex(uint32_t n, uint32_t kb, uint32_t elem, uint32_t kBlocks) {
+    return ((static_cast<size_t>(n) * kBlocks + kb) * 2u + elem);
 }
 
 size_t realAIndexK4M4(const GemmDims& dims, uint32_t m, uint32_t k) {
@@ -273,6 +268,170 @@ std::vector<float> halfVectorToFloat(const std::vector<uint16_t>& halfData) {
     return out;
 }
 
+void fillAAndBiasFp16(const GemmDims& dims,
+                      std::vector<uint16_t>& aMKHalf,
+                      std::vector<uint16_t>& biasHalf) {
+    const size_t sizeA = static_cast<size_t>(dims.M) * dims.K;
+    aMKHalf.resize(sizeA);
+    biasHalf.resize(dims.N);
+
+    for (uint32_t m = 0; m < dims.M; ++m) {
+        for (uint32_t k = 0; k < dims.K; ++k) {
+            uint32_t seed = lcg((m + 1u) * 2246822519u ^ (k + 1u) * 3266489917u);
+            float v = signedUnitFromBits(seed);
+            aMKHalf[static_cast<size_t>(m) * dims.K + k] = floatToHalf(v);
+        }
+    }
+
+    for (uint32_t n = 0; n < dims.N; ++n) {
+        uint32_t seed = lcg((n + 1u) * 2654435761u ^ 0x9E3779B9u);
+        float v = signedUnitFromBits(seed) * 0.5f;
+        biasHalf[n] = floatToHalf(v);
+    }
+}
+
+int8_t clampInt4(int32_t value) {
+    value = std::max(-8, std::min(7, value));
+    return static_cast<int8_t>(value);
+}
+
+void setQuantizedWeight(QuantizedB& quant,
+                        const GemmDims& dims,
+                        int weightBits,
+                        uint32_t n,
+                        uint32_t k,
+                        int8_t q) {
+    const size_t flatIndex = static_cast<size_t>(n) * dims.K + k;
+    if (weightBits == 8) {
+        quant.weightInt8[flatIndex] = q;
+        return;
+    }
+
+    const size_t byteIndex = flatIndex >> 1u;
+    const uint8_t nibble = static_cast<uint8_t>(static_cast<int>(q) + 8) & 0xFu;
+    uint8_t packed = quant.weightInt4Packed[byteIndex];
+    if ((k & 1u) == 0u) {
+        packed = static_cast<uint8_t>((packed & 0xF0u) | nibble);
+    } else {
+        packed = static_cast<uint8_t>((packed & 0x0Fu) | (nibble << 4u));
+    }
+    quant.weightInt4Packed[byteIndex] = packed;
+}
+
+int getQuantizedWeight(const QuantizedB& quant,
+                       const GemmDims& dims,
+                       int weightBits,
+                       uint32_t n,
+                       uint32_t k) {
+    const size_t flatIndex = static_cast<size_t>(n) * dims.K + k;
+    if (weightBits == 8) {
+        return static_cast<int>(quant.weightInt8[flatIndex]);
+    }
+
+    const uint8_t packed = quant.weightInt4Packed[flatIndex >> 1u];
+    const uint8_t nibble = (k & 1u) == 0u
+        ? static_cast<uint8_t>(packed & 0xFu)
+        : static_cast<uint8_t>(packed >> 4u);
+    return static_cast<int>(nibble) - 8;
+}
+
+float dequantValueFp16(int q, uint16_t scaleHalf, uint16_t offsetHalf) {
+    const float scale = halfToFloat(scaleHalf);
+    const float offset = halfToFloat(offsetHalf);
+    return roundToHalfFloat(static_cast<float>(q) * scale + offset);
+}
+
+QuantizedB buildQuantizedB(const GemmDims& dims, int weightBits, uint32_t blockSize) {
+    QuantizedB quant;
+    quant.KBlocks = dims.K / blockSize;
+    quant.metaHalf.resize(static_cast<size_t>(dims.N) * quant.KBlocks * 2u, 0);
+    quant.dequantHalf.resize(static_cast<size_t>(dims.N) * dims.K, 0);
+
+    if (weightBits == 8) {
+        quant.weightInt8.resize(static_cast<size_t>(dims.N) * dims.K, 0);
+    } else {
+        quant.weightInt4Packed.assign(static_cast<size_t>(dims.N) * dims.K / 2u, 0);
+    }
+
+    for (uint32_t n = 0; n < dims.N; ++n) {
+        for (uint32_t kb = 0; kb < quant.KBlocks; ++kb) {
+            uint32_t seed = lcg((n + 1u) * 668265263u ^ (kb + 1u) * 374761393u ^ static_cast<uint32_t>(weightBits));
+            float scale = 0.01f + static_cast<float>((seed >> 8) & 0xFFFFu) / 65535.0f * 0.05f;
+            float offset = signedUnitFromBits(seed ^ 0x9E3779B9u) * 0.125f;
+            quant.metaHalf[quantMetaIndex(n, kb, 0u, quant.KBlocks)] = floatToHalf(scale);
+            quant.metaHalf[quantMetaIndex(n, kb, 1u, quant.KBlocks)] = floatToHalf(offset);
+        }
+    }
+
+    for (uint32_t n = 0; n < dims.N; ++n) {
+        for (uint32_t k = 0; k < dims.K; ++k) {
+            uint32_t seed = lcg((n + 1u) * 2246822519u ^ (k + 1u) * 3266489917u ^ static_cast<uint32_t>(weightBits * 17));
+            int32_t q = 0;
+            if (weightBits == 8) {
+                q = static_cast<int32_t>((seed >> 24) & 0x7Fu) - 64;
+            } else {
+                q = static_cast<int32_t>((seed >> 28) & 0xFu);
+                if (q >= 8) {
+                    q -= 16;
+                }
+                q = static_cast<int32_t>(clampInt4(q));
+            }
+
+            setQuantizedWeight(quant, dims, weightBits, n, k, static_cast<int8_t>(q));
+
+            const uint32_t kb = k / blockSize;
+            const uint16_t scaleHalf = quant.metaHalf[quantMetaIndex(n, kb, 0u, quant.KBlocks)];
+            const uint16_t offsetHalf = quant.metaHalf[quantMetaIndex(n, kb, 1u, quant.KBlocks)];
+            quant.dequantHalf[static_cast<size_t>(n) * dims.K + k] = floatToHalf(dequantValueFp16(q, scaleHalf, offsetHalf));
+        }
+    }
+
+    return quant;
+}
+
+QuantizedB buildSparseQuantizedB(const GemmDims& dims, int weightBits, uint32_t blockSize, std::vector<float>& colFactors) {
+    QuantizedB quant;
+    quant.KBlocks = dims.K / blockSize;
+    quant.metaHalf.resize(static_cast<size_t>(dims.N) * quant.KBlocks * 2u, floatToHalf(0.0f));
+    quant.dequantHalf.resize(static_cast<size_t>(dims.N) * dims.K, floatToHalf(0.0f));
+    colFactors.resize(dims.N, 0.0f);
+
+    if (weightBits == 8) {
+        quant.weightInt8.assign(static_cast<size_t>(dims.N) * dims.K, 0);
+    } else {
+        quant.weightInt4Packed.assign(static_cast<size_t>(dims.N) * dims.K / 2u, 0);
+    }
+
+    const uint32_t pivotK = dims.K / 2u;
+    const uint32_t pivotBlock = pivotK / blockSize;
+    for (uint32_t n = 0; n < dims.N; ++n) {
+        float col = static_cast<float>(static_cast<int>(n % 19u) - 9) / 7.0f;
+        uint16_t scaleHalf = floatToHalf(col);
+        uint16_t offsetHalf = floatToHalf(0.0f);
+        quant.metaHalf[quantMetaIndex(n, pivotBlock, 0u, quant.KBlocks)] = scaleHalf;
+        quant.metaHalf[quantMetaIndex(n, pivotBlock, 1u, quant.KBlocks)] = offsetHalf;
+        setQuantizedWeight(quant, dims, weightBits, n, pivotK, 1);
+        quant.dequantHalf[static_cast<size_t>(n) * dims.K + pivotK] = floatToHalf(dequantValueFp16(1, scaleHalf, offsetHalf));
+        colFactors[n] = halfToFloat(quant.dequantHalf[static_cast<size_t>(n) * dims.K + pivotK]);
+    }
+
+    return quant;
+}
+
+void loadQuantizedWeight(Runtime& runtime, Tensor& tensor, const QuantizedB& quant, int weightBits) {
+    if (weightBits == 8) {
+        runtime.loadInput(tensor, quant.weightInt8.data(), quant.weightInt8.size() * sizeof(int8_t));
+        return;
+    }
+    runtime.loadInput(tensor, quant.weightInt4Packed.data(), quant.weightInt4Packed.size() * sizeof(uint8_t));
+}
+
+size_t quantizedWeightBytes(const QuantizedB& quant, int weightBits) {
+    return weightBits == 8
+        ? quant.weightInt8.size() * sizeof(int8_t)
+        : quant.weightInt4Packed.size() * sizeof(uint8_t);
+}
+
 float dotReference(const std::vector<uint16_t>& aMKHalf,
                    const std::vector<uint16_t>& bNKHalf,
                    const GemmDims& dims,
@@ -308,22 +467,22 @@ double findOpTimeMs(const std::vector<PerfStats>& stats, const std::string& name
     return -1.0;
 }
 
-TransferTraffic transferTrafficBytes(const std::string& opName, const GemmDims& dims) {
+TransferTraffic transferTrafficBytes(const std::string& opName, const Options& opt) {
     constexpr double fp16Bytes = 2.0;
     TransferTraffic traffic{};
 
     if (opName == "pack_a") {
-        const double oneSide = static_cast<double>(dims.M) * dims.K * fp16Bytes;
+        const double oneSide = static_cast<double>(opt.dims.M) * opt.dims.K * fp16Bytes;
         traffic.readBytes = oneSide;
         traffic.writeBytes = oneSide;
-    } else if (opName == "pack_b") {
-        const double oneSide = static_cast<double>(dims.N) * dims.K * fp16Bytes;
-        traffic.readBytes = oneSide;
-        traffic.writeBytes = oneSide;
-    } else if (opName == "unpack_c") {
-        const double oneSide = static_cast<double>(dims.M) * dims.N * fp16Bytes;
-        traffic.readBytes = oneSide;
-        traffic.writeBytes = oneSide;
+    } else if (opName == "int8_weight_to_pack" || opName == "int4_weight_to_pack") {
+        const double weightBytes = opName == "int8_weight_to_pack"
+            ? static_cast<double>(opt.dims.N) * opt.dims.K
+            : static_cast<double>(opt.dims.N) * opt.dims.K / 2.0;
+        const double metaBytes = static_cast<double>(opt.dims.N) * (opt.dims.K / opt.blockSize) * 2.0 * fp16Bytes;
+        const double outBytes = static_cast<double>(opt.dims.N) * opt.dims.K * fp16Bytes;
+        traffic.readBytes = weightBytes + metaBytes;
+        traffic.writeBytes = outBytes;
     }
 
     return traffic;
@@ -376,16 +535,18 @@ bool verifyWithAbsTolerance(const float* got,
     return errorCount == 0;
 }
 
-float numericAbsTolerance(const GemmDims& dims) {
-    return std::max(3e-2f, static_cast<float>(dims.K) * 3e-4f);
+float numericAbsTolerance(const GemmDims& dims, int weightBits) {
+    const float perK = weightBits == 8 ? 8e-4f : 3e-4f;
+    return std::max(3e-2f, static_cast<float>(dims.K) * perK);
 }
 
 bool verifyPackStage(const std::string& name,
                      const std::vector<float>& gpu,
-                     const std::vector<uint16_t>& refHalf) {
+                     const std::vector<uint16_t>& refHalf,
+                     float absTolerance = 0.0f) {
     std::vector<float> ref = halfVectorToFloat(refHalf);
     std::cout << "Verification stage: " << name << std::endl;
-    return verifyWithAbsTolerance(gpu.data(), ref.data(), ref.size(), 0.0f);
+    return verifyWithAbsTolerance(gpu.data(), ref.data(), ref.size(), absTolerance);
 }
 
 bool verifySampledGemm(const std::vector<float>& cRealN4M4,
@@ -394,7 +555,8 @@ bool verifySampledGemm(const std::vector<float>& cRealN4M4,
                        const std::vector<uint16_t>& biasHalf,
                        const GemmDims& dims,
                        int sampleCount,
-                       int activation) {
+                       int activation,
+                       int weightBits) {
     sampleCount = std::max(sampleCount, 1);
     std::vector<float> ref(sampleCount, 0.0f);
     std::vector<float> got(sampleCount, 0.0f);
@@ -410,7 +572,7 @@ bool verifySampledGemm(const std::vector<float>& cRealN4M4,
     }
 
     std::cout << "Verification mode: sampled GEMM numeric (" << sampleCount << " points)" << std::endl;
-    return verifyWithAbsTolerance(got.data(), ref.data(), ref.size(), numericAbsTolerance(dims));
+    return verifyWithAbsTolerance(got.data(), ref.data(), ref.size(), numericAbsTolerance(dims, weightBits));
 }
 
 bool verifyFullGemm(const std::vector<float>& cRealN4M4,
@@ -418,7 +580,8 @@ bool verifyFullGemm(const std::vector<float>& cRealN4M4,
                     const std::vector<uint16_t>& bNKHalf,
                     const std::vector<uint16_t>& biasHalf,
                     const GemmDims& dims,
-                    int activation) {
+                    int activation,
+                    int weightBits) {
     const size_t total = static_cast<size_t>(dims.M) * dims.N;
     std::vector<float> refN4M4(total, 0.0f);
     for (uint32_t m = 0; m < dims.M; ++m) {
@@ -429,28 +592,30 @@ bool verifyFullGemm(const std::vector<float>& cRealN4M4,
     }
     std::cout << "Verification mode: full GEMM numeric (" << dims.M << "x" << dims.N
               << ", output [N/4,M,4])" << std::endl;
-    return verifyWithAbsTolerance(cRealN4M4.data(), refN4M4.data(), total, numericAbsTolerance(dims));
+    return verifyWithAbsTolerance(cRealN4M4.data(), refN4M4.data(), total, numericAbsTolerance(dims, weightBits));
 }
 
 bool verifySparseE2E(Runtime& runtime,
                      Tensor& AReal,
-                     Tensor& BReal,
+                     Tensor& BQuant,
+                     Tensor& DequantMeta,
                      Tensor& Bias,
                      Tensor& APack,
                      Tensor& BPack,
                      Tensor& CReal,
                      const std::vector<uint16_t>& biasHalf,
                      const GemmDims& dims,
-                     int activation) {
+                     int activation,
+                     int weightBits,
+                     uint32_t blockSize) {
     const size_t sizeA = static_cast<size_t>(dims.M) * dims.K;
     const size_t sizeB = static_cast<size_t>(dims.N) * dims.K;
     const size_t sizeC = static_cast<size_t>(dims.M) * dims.N;
     const uint32_t pivotK = dims.K / 2u;
 
     std::vector<uint16_t> aSparseMK(sizeA, 0);
-    std::vector<uint16_t> bSparseNK(sizeB, 0);
     std::vector<float> rowFactors(dims.M, 0.0f);
-    std::vector<float> colFactors(dims.N, 0.0f);
+    std::vector<float> colFactors;
 
     for (uint32_t m = 0; m < dims.M; ++m) {
         float v = static_cast<float>(static_cast<int>(m % 23u) - 11) / 8.0f;
@@ -458,17 +623,13 @@ bool verifySparseE2E(Runtime& runtime,
         aSparseMK[static_cast<size_t>(m) * dims.K + pivotK] = h;
         rowFactors[m] = halfToFloat(h);
     }
-    for (uint32_t n = 0; n < dims.N; ++n) {
-        float v = static_cast<float>(static_cast<int>(n % 19u) - 9) / 7.0f;
-        uint16_t h = floatToHalf(v);
-        bSparseNK[static_cast<size_t>(n) * dims.K + pivotK] = h;
-        colFactors[n] = halfToFloat(h);
-    }
 
+    QuantizedB sparseB = buildSparseQuantizedB(dims, weightBits, blockSize, colFactors);
     std::vector<uint16_t> aSparseReal = reorderA_MK_to_K4M4(aSparseMK, dims);
 
     runtime.loadInput(AReal, aSparseReal.data(), aSparseReal.size() * sizeof(uint16_t));
-    runtime.loadInput(BReal, bSparseNK.data(), bSparseNK.size() * sizeof(uint16_t));
+    loadQuantizedWeight(runtime, BQuant, sparseB, weightBits);
+    runtime.loadInput(DequantMeta, sparseB.metaHalf.data(), sparseB.metaHalf.size() * sizeof(uint16_t));
     runtime.loadInput(Bias, biasHalf.data(), biasHalf.size() * sizeof(uint16_t));
     runtime.inference();
 
@@ -480,7 +641,8 @@ bool verifySparseE2E(Runtime& runtime,
     runtime.loadOutput(CReal, cRealOut.data(), cRealOut.size() * sizeof(float));
 
     bool packAOk = verifyPackStage("pack A (sparse)", aPackOut, reorderA_MK_to_M64K4(aSparseMK, dims));
-    bool packBOk = verifyPackStage("pack B (sparse)", bPackOut, reorderB_NK_to_K4N32(bSparseNK, dims));
+    bool packBOk = verifyPackStage("dequant+pack B (sparse)", bPackOut, reorderB_NK_to_K4N32(sparseB.dequantHalf, dims), 2e-3f);
+
     std::vector<float> refN4M4(sizeC, 0.0f);
     for (uint32_t m = 0; m < dims.M; ++m) {
         for (uint32_t n = 0; n < dims.N; ++n) {
@@ -497,11 +659,13 @@ bool verifySparseE2E(Runtime& runtime,
 }
 
 void printUsage() {
-    std::cout << "Usage: ./Gemm_Qualcomm_Single64Blk [M N K [iters] [warmup] [verifyMode] [sampleCount] [activation]]\n"
-              << "  verifyMode: 0=off, 1=sparse-e2e, 2=sampled(default), 3=full\n"
-              << "  activation: 0=none(default), 1=relu, 2=relu6\n"
-              << "  Note: requires aligned shapes: M%64==0, N%32==0, K%4==0\n"
-              << "  Defaults: M=N=K=2560, iters=10, warmup=2, verifyMode=2, sampleCount=256, activation=0\n";
+    std::cout
+        << "Usage: ./Gemm_Qualcomm_Single64Blk [M N K weightBits blockSize [iters] [warmup] [verifyMode] [sampleCount] [activation]]\n"
+        << "  weightBits: 8=W8A16(default), 4=W4A16\n"
+        << "  verifyMode: 0=off, 1=sparse-e2e, 2=sampled(default), 3=full\n"
+        << "  activation: 0=none(default), 1=relu, 2=relu6\n"
+        << "  Note: requires M%64==0, N%32==0, K%4==0, blockSize>0, K%blockSize==0\n"
+        << "  Defaults: M=N=K=2560, weightBits=8, blockSize=128, iters=10, warmup=2, verifyMode=2, sampleCount=256, activation=0\n";
 }
 
 Options parseOptions(int argc, char** argv) {
@@ -509,28 +673,32 @@ Options parseOptions(int argc, char** argv) {
     if (argc == 1) {
         return opt;
     }
-    if (argc < 4) {
-        throw std::runtime_error("Need either no args or at least M N K.");
+    if (argc < 6) {
+        throw std::runtime_error("Need either no args or at least M N K weightBits blockSize.");
     }
     opt.dims.M = static_cast<uint32_t>(std::stoul(argv[1]));
     opt.dims.N = static_cast<uint32_t>(std::stoul(argv[2]));
     opt.dims.K = static_cast<uint32_t>(std::stoul(argv[3]));
-    if (argc >= 5) {
-        opt.iterations = std::stoi(argv[4]);
-    }
-    if (argc >= 6) {
-        opt.warmup = std::stoi(argv[5]);
-    }
+    opt.weightBits = std::stoi(argv[4]);
+    opt.blockSize = static_cast<uint32_t>(std::stoul(argv[5]));
     if (argc >= 7) {
-        opt.verifyMode = std::stoi(argv[6]);
+        opt.iterations = std::stoi(argv[6]);
     }
     if (argc >= 8) {
-        opt.sampleCount = std::stoi(argv[7]);
+        opt.warmup = std::stoi(argv[7]);
     }
     if (argc >= 9) {
-        opt.activation = std::stoi(argv[8]);
+        opt.verifyMode = std::stoi(argv[8]);
+    }
+    if (argc >= 10) {
+        opt.sampleCount = std::stoi(argv[9]);
+    }
+    if (argc >= 11) {
+        opt.activation = std::stoi(argv[10]);
     }
     if (opt.dims.M == 0u || opt.dims.N == 0u || opt.dims.K == 0u ||
+        (opt.weightBits != 4 && opt.weightBits != 8) ||
+        opt.blockSize == 0u ||
         opt.iterations <= 0 || opt.warmup < 0 || opt.verifyMode < 0 || opt.verifyMode > 3 ||
         opt.sampleCount <= 0 || opt.activation < 0 || opt.activation > 2) {
         throw std::runtime_error("Invalid options.");
@@ -544,18 +712,28 @@ int main(int argc, char** argv) {
     try {
         Options opt = parseOptions(argc, argv);
         if ((opt.dims.M % 64u) != 0u || (opt.dims.N % 32u) != 0u || (opt.dims.K % 4u) != 0u) {
-            throw std::runtime_error("E2E mode requires M%64==0, N%32==0, K%4==0.");
+            throw std::runtime_error("This demo requires M%64==0, N%32==0, K%4==0.");
+        }
+        if ((opt.dims.K % opt.blockSize) != 0u) {
+            throw std::runtime_error("This demo requires K%blockSize==0.");
         }
 
         VkContext ctx(false);
         if (!ctx.supportsFP16()) {
             throw std::runtime_error("Device does not support FP16.");
         }
+        if (!ctx.supportsInt8()) {
+            throw std::runtime_error("Device does not support the 8-bit storage required by quantized weights.");
+        }
 
-        std::cout << "=== GEMM Single64Blk E2E Test (Qualcomm Mobile) ===" << std::endl;
+        const uint32_t kBlocks = opt.dims.K / opt.blockSize;
+        std::cout << "=== GEMM Single64Blk Quantized E2E Test (Qualcomm Mobile) ===" << std::endl;
+        std::cout << "Mode=" << quantModeName(opt.weightBits) << ", weightBits=" << opt.weightBits
+                  << ", blockSize=" << opt.blockSize << std::endl;
         std::cout << "M=" << opt.dims.M << ", N=" << opt.dims.N << ", K=" << opt.dims.K << std::endl;
-        std::cout << "Pipeline: packA + packB + gemm_m8n4(fused C layout writeback)" << std::endl;
-        std::cout << "A(real): [K/4, M, 4], B(real): [N, K], Bias: [N], C(real): [N/4, M, 4]" << std::endl;
+        std::cout << "Pipeline: packA + " << dequantShaderName(opt.weightBits) << " + gemm_m8n4(fused C layout writeback)" << std::endl;
+        std::cout << "A(real): [K/4, M, 4], Weight(q): [N, K], DequantMeta: [N, " << kBlocks << ", 2], C(real): [N/4, M, 4]" << std::endl;
+        std::cout << "B(pack fp16): [K/4, N/32, 4, 32]" << std::endl;
         std::cout << "Activation: " << activationName(opt.activation) << " (" << opt.activation << ")" << std::endl;
         std::cout << "Subgroup size: " << ctx.getSubgroupSize() << std::endl;
         std::cout << "CoopMat support: " << (ctx.supportsCoopMat() ? "Yes" : "No")
@@ -565,16 +743,23 @@ int main(int argc, char** argv) {
         runtime.setPrecision(Precision::FP16);
         runtime.enableTimeProfile(true);
 
+        const uint32_t weightShapeK = opt.weightBits == 4 ? (opt.dims.K / 2u) : opt.dims.K;
         TensorSpec specAReal{
             "A_real",
             TensorScalarType::Float32,
             {opt.dims.K / 4u, opt.dims.M, 4u},
             TensorUsage::Input
         };
-        TensorSpec specBReal{
-            "B_real",
+        TensorSpec specWeight{
+            "Weight_q",
+            TensorScalarType::Int8,
+            {opt.dims.N, weightShapeK},
+            TensorUsage::Input
+        };
+        TensorSpec specMeta{
+            "DequantMeta",
             TensorScalarType::Float32,
-            {opt.dims.N, opt.dims.K},
+            {opt.dims.N, kBlocks, 2u},
             TensorUsage::Input
         };
         TensorSpec specBias{
@@ -603,28 +788,29 @@ int main(int argc, char** argv) {
         };
 
         Tensor* AReal = runtime.createTensor(specAReal);
-        Tensor* BReal = runtime.createTensor(specBReal);
+        Tensor* Weight = runtime.createTensor(specWeight);
+        Tensor* DequantMeta = runtime.createTensor(specMeta);
         Tensor* Bias = runtime.createTensor(specBias);
         Tensor* APack = runtime.createTensor(specAPack);
         Tensor* BPack = runtime.createTensor(specBPack);
         Tensor* CReal = runtime.createTensor(specCReal);
 
         const Shape3D packALSize{16, 16, 1};
-        const Shape3D packBLSize{16, 8, 1};
+        const Shape3D dequantBLSize{16, 8, 1};
         const Shape3D gemmLSize{8, 8, 1};
 
         const Shape3D gPackA{UP_DIV(opt.dims.K / 4u, packALSize.x), UP_DIV(opt.dims.M, packALSize.y), 1};
-        const Shape3D gPackB{UP_DIV(opt.dims.N / 4u, packBLSize.x), UP_DIV(opt.dims.K, packBLSize.y), 1};
+        const Shape3D gDequantB{UP_DIV(opt.dims.N / 4u, dequantBLSize.x), UP_DIV(opt.dims.K, dequantBLSize.y), 1};
         const Shape3D gGemm{UP_DIV(opt.dims.N, 32u), UP_DIV(opt.dims.M, 64u), 1};
 
         PackADims packADims{opt.dims.M, opt.dims.K};
-        PackBDims packBDims{opt.dims.N, opt.dims.K};
+        DequantBDims dequantBDims{opt.dims.N, opt.dims.K, opt.blockSize, kBlocks};
 
         std::vector<uint8_t> packAPush(sizeof(PackADims));
-        std::vector<uint8_t> packBPush(sizeof(PackBDims));
+        std::vector<uint8_t> dequantBPush(sizeof(DequantBDims));
         std::vector<uint8_t> gemmPush(sizeof(GemmDims));
         std::memcpy(packAPush.data(), &packADims, sizeof(PackADims));
-        std::memcpy(packBPush.data(), &packBDims, sizeof(PackBDims));
+        std::memcpy(dequantBPush.data(), &dequantBDims, sizeof(DequantBDims));
         std::memcpy(gemmPush.data(), &opt.dims, sizeof(GemmDims));
 
         ComputeOpSpec packASpec{
@@ -637,15 +823,15 @@ int main(int argc, char** argv) {
             packAPush,
             packALSize
         };
-        ComputeOpSpec packBSpec{
-            "pack_b",
+        ComputeOpSpec dequantBSpec{
+            dequantShaderName(opt.weightBits),
             "shaders/spv",
-            "pack_b_nk_to_k4n32",
-            {BReal},
+            dequantShaderName(opt.weightBits),
+            {Weight, DequantMeta},
             {BPack},
-            gPackB,
-            packBPush,
-            packBLSize
+            gDequantB,
+            dequantBPush,
+            dequantBLSize
         };
         ComputeOpSpec gemmSpec{
             "gemm_m8n4",
@@ -660,13 +846,13 @@ int main(int argc, char** argv) {
         };
 
         ComputeOp* opPackA = runtime.createOp(packASpec);
-        ComputeOp* opPackB = runtime.createOp(packBSpec);
+        ComputeOp* opDequantB = runtime.createOp(dequantBSpec);
         ComputeOp* opGemm = runtime.createOp(gemmSpec);
 
-        std::vector<const ComputeOp*> scheduledOps{opPackA, opPackB, opGemm};
+        std::vector<const ComputeOp*> scheduledOps{opPackA, opDequantB, opGemm};
         std::vector<std::string> timedOpNames{
             opPackA->spec().name,
-            opPackB->spec().name,
+            opDequantB->spec().name,
             opGemm->spec().name
         };
 
@@ -677,13 +863,14 @@ int main(int argc, char** argv) {
         runtime.endRecord();
 
         std::vector<uint16_t> aMKHalf;
-        std::vector<uint16_t> bNKHalf;
         std::vector<uint16_t> biasHalf;
-        fillInputsFp16(opt.dims, aMKHalf, bNKHalf, biasHalf);
+        fillAAndBiasFp16(opt.dims, aMKHalf, biasHalf);
+        QuantizedB quantB = buildQuantizedB(opt.dims, opt.weightBits, opt.blockSize);
 
         std::vector<uint16_t> aRealUpload = reorderA_MK_to_K4M4(aMKHalf, opt.dims);
         runtime.loadInput(*AReal, aRealUpload.data(), aRealUpload.size() * sizeof(uint16_t));
-        runtime.loadInput(*BReal, bNKHalf.data(), bNKHalf.size() * sizeof(uint16_t));
+        loadQuantizedWeight(runtime, *Weight, quantB, opt.weightBits);
+        runtime.loadInput(*DequantMeta, quantB.metaHalf.data(), quantB.metaHalf.size() * sizeof(uint16_t));
         runtime.loadInput(*Bias, biasHalf.data(), biasHalf.size() * sizeof(uint16_t));
 
         for (int i = 0; i < opt.warmup; ++i) {
@@ -730,8 +917,8 @@ int main(int argc, char** argv) {
 
         std::cout << "Dispatch packA: (" << gPackA.x << ", " << gPackA.y << ", " << gPackA.z << "), "
                   << "Local: (" << packALSize.x << ", " << packALSize.y << ", " << packALSize.z << ")\n";
-        std::cout << "Dispatch packB: (" << gPackB.x << ", " << gPackB.y << ", " << gPackB.z << "), "
-                  << "Local: (" << packBLSize.x << ", " << packBLSize.y << ", " << packBLSize.z << ")\n";
+        std::cout << "Dispatch dequantB: (" << gDequantB.x << ", " << gDequantB.y << ", " << gDequantB.z << "), "
+                  << "Local: (" << dequantBLSize.x << ", " << dequantBLSize.y << ", " << dequantBLSize.z << ")\n";
         std::cout << "Dispatch gemm : (" << gGemm.x << ", " << gGemm.y << ", " << gGemm.z << "), "
                   << "Local: (" << gemmLSize.x << ", " << gemmLSize.y << ", " << gemmLSize.z << ")\n";
 
@@ -741,7 +928,7 @@ int main(int argc, char** argv) {
                 double opAvg = perOpSumMs[opIdx] / static_cast<double>(perOpHitCount[opIdx]);
                 std::cout << "  " << timedOpNames[opIdx] << ": " << opAvg << " ms";
 
-                TransferTraffic traffic = transferTrafficBytes(timedOpNames[opIdx], opt.dims);
+                TransferTraffic traffic = transferTrafficBytes(timedOpNames[opIdx], opt);
                 if (traffic.totalBytes() > 0.0) {
                     double readMB = traffic.readBytes / 1e6;
                     double writeMB = traffic.writeBytes / 1e6;
@@ -755,6 +942,8 @@ int main(int argc, char** argv) {
             }
         }
         std::cout << "Throughput (E2E): " << gflops << " GFLOPS" << std::endl;
+        std::cout << "Quantized weight bytes: " << quantizedWeightBytes(quantB, opt.weightBits) << std::endl;
+        std::cout << "Dequant meta bytes (fp16): " << quantB.metaHalf.size() * sizeof(uint16_t) << std::endl;
         std::cout << "C_real logical row0 [n=0..4]: ";
         for (uint32_t n = 0; n < 5u && n < opt.dims.N; ++n) {
             std::cout << getCValueFromN4M4(cRealHost, opt.dims, 0u, n) << " ";
@@ -766,14 +955,17 @@ int main(int argc, char** argv) {
             passed = verifySparseE2E(
                 runtime,
                 *AReal,
-                *BReal,
+                *Weight,
+                *DequantMeta,
                 *Bias,
                 *APack,
                 *BPack,
                 *CReal,
                 biasHalf,
                 opt.dims,
-                opt.activation);
+                opt.activation,
+                opt.weightBits,
+                opt.blockSize);
         } else if (opt.verifyMode == 2 || opt.verifyMode == 3) {
             std::vector<float> aPackHost(sizeA, 0.0f);
             std::vector<float> bPackHost(sizeB, 0.0f);
@@ -785,13 +977,14 @@ int main(int argc, char** argv) {
                 aPackHost,
                 reorderA_MK_to_M64K4(aMKHalf, opt.dims));
             bool packBOk = verifyPackStage(
-                "pack B ([N,K] -> [K/4,N/32,4,32])",
+                "dequant+pack B ([N,K] q + meta -> [K/4,N/32,4,32])",
                 bPackHost,
-                reorderB_NK_to_K4N32(bNKHalf, opt.dims));
+                reorderB_NK_to_K4N32(quantB.dequantHalf, opt.dims),
+                2e-3f);
 
             bool gemmOk = (opt.verifyMode == 2)
-                ? verifySampledGemm(cRealHost, aMKHalf, bNKHalf, biasHalf, opt.dims, opt.sampleCount, opt.activation)
-                : verifyFullGemm(cRealHost, aMKHalf, bNKHalf, biasHalf, opt.dims, opt.activation);
+                ? verifySampledGemm(cRealHost, aMKHalf, quantB.dequantHalf, biasHalf, opt.dims, opt.sampleCount, opt.activation, opt.weightBits)
+                : verifyFullGemm(cRealHost, aMKHalf, quantB.dequantHalf, biasHalf, opt.dims, opt.activation, opt.weightBits);
             passed = packAOk && packBOk && gemmOk;
         } else {
             std::cout << "Verification mode: off" << std::endl;

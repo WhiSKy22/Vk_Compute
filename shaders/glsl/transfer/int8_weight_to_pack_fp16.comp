@@ -1,0 +1,55 @@
+#version 450
+#extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
+#extension GL_EXT_shader_explicit_arithmetic_types_int8 : require
+#extension GL_EXT_shader_16bit_storage : require
+
+layout(local_size_x = 16, local_size_y = 8, local_size_z = 1) in;
+
+layout(binding = 0) readonly buffer WeightBuffer {
+    int8_t SrcQ[];
+};
+
+layout(binding = 1) readonly buffer MetaBuffer {
+    f16vec2 Meta[];
+};
+
+layout(binding = 2) writeonly buffer DstBuffer {
+    f16vec4 DstB4[];
+};
+
+layout(push_constant) uniform PushConstants {
+    uint N;
+    uint K;
+    uint blockSize;
+    uint KBlocks;
+} pc;
+
+float16_t dequantValue(uint n, uint k) {
+    const int q = int(SrcQ[n * pc.K + k]);
+    const f16vec2 meta = Meta[n * pc.KBlocks + (k / pc.blockSize)];
+    return float16_t(q) * meta.x + meta.y;
+}
+
+void main() {
+    const uint nVec = gl_GlobalInvocationID.x;
+    const uint k = gl_GlobalInvocationID.y;
+
+    const uint nVec4Count = pc.N / 4u;
+    if (nVec >= nVec4Count || k >= pc.K) {
+        return;
+    }
+
+    const uint nBlock32 = nVec >> 3u;
+    const uint nVecIn32 = nVec & 7u;
+    const uint k4 = k >> 2u;
+    const uint kIn4 = k & 3u;
+    const uint nBase = nVec * 4u;
+    const uint nBlock32Count = pc.N / 32u;
+    const uint outIdx = (((k4 * nBlock32Count + nBlock32) * 4u + kIn4) * 8u + nVecIn32);
+
+    DstB4[outIdx] = f16vec4(
+        dequantValue(nBase + 0u, k),
+        dequantValue(nBase + 1u, k),
+        dequantValue(nBase + 2u, k),
+        dequantValue(nBase + 3u, k));
+}
