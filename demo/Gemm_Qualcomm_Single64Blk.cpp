@@ -795,11 +795,11 @@ int main(int argc, char** argv) {
         Tensor* BPack = runtime.createTensor(specBPack);
         Tensor* CReal = runtime.createTensor(specCReal);
 
-        const Shape3D packALSize{16, 16, 1};
+        const Shape3D packALSize{64, 1, 1};
         const Shape3D dequantBLSize{16, 8, 1};
         const Shape3D gemmLSize{8, 8, 1};
 
-        const Shape3D gPackA{UP_DIV(opt.dims.K / 4u, packALSize.x), UP_DIV(opt.dims.M, packALSize.y), 1};
+        const Shape3D gPackA{opt.dims.K / 4u, UP_DIV(opt.dims.M, 64u), 1};
         const Shape3D gDequantB{UP_DIV(opt.dims.N / 4u, dequantBLSize.x), UP_DIV(opt.dims.K, dequantBLSize.y), 1};
         const Shape3D gGemm{UP_DIV(opt.dims.N, 32u), UP_DIV(opt.dims.M, 64u), 1};
 
@@ -816,7 +816,7 @@ int main(int argc, char** argv) {
         ComputeOpSpec packASpec{
             "pack_a",
             "shaders/spv",
-            "pack_a_k4m4_to_m64k4",
+            "pack_a_k4m4_to_m64k4_sg64",
             {AReal},
             {APack},
             gPackA,

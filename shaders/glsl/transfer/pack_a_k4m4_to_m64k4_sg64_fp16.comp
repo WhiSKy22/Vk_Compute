@@ -1,0 +1,43 @@
+#version 450
+#extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
+#extension GL_EXT_shader_16bit_storage : require
+
+// Input A layout:  [K/4, M, 4] as f16vec4[K/4 * M]
+// Output A layout: [M/64, K/4, 64, 4] as f16vec4[(M/64) * (K/4) * 64]
+//
+// Optimized for subgroup-64 style mobile GPUs:
+// - One workgroup handles one (mOuter, k4) tile.
+// - local_id.x maps directly to mIn64, so both source reads and destination writes
+//   are contiguous across the workgroup.
+layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+
+layout(binding = 0) readonly buffer SrcBuffer {
+    f16vec4 SrcA4[];
+};
+
+layout(binding = 1) writeonly buffer DstBuffer {
+    f16vec4 DstA4[];
+};
+
+layout(push_constant) uniform PushConstants {
+    uint M;
+    uint K;
+} pc;
+
+void main() {
+    const uint k4 = gl_WorkGroupID.x;
+    const uint mOuter = gl_WorkGroupID.y;
+    const uint mIn64 = gl_LocalInvocationID.x;
+
+    const uint K4 = pc.K >> 2u;
+    const uint mBase = mOuter << 6u;
+    const uint m = mBase + mIn64;
+
+    if (k4 >= K4 || m >= pc.M) {
+        return;
+    }
+
+    const uint srcIdx = k4 * pc.M + m;
+    const uint dstIdx = (mOuter * K4 + k4) * 64u + mIn64;
+    DstA4[dstIdx] = SrcA4[srcIdx];
+}
